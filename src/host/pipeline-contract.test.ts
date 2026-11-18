@@ -106,3 +106,28 @@ test('上下文两边同步：屏幕想也带记忆块（陪伴 / 一眼看各�
   assert.ok(indexCode.includes("memoryBlockFor('陪伴')"), '陪伴的 system 要带 memoryBlock');
   assert.ok(indexCode.includes("memoryBlockFor('看一眼')"), '一眼看的 system 要带 memoryBlock');
 });
+
+test('换卷检查放在仲裁中心（11-18 缺口①）：所有说话路径都要查，不只在聊天里', () => {
+  // 原来只有 chatWithPet 说完才查一次 → 只走陪伴 / 一眼看时卷永远不换
+  const sites = [...indexCode.matchAll(/rollIfNeeded\(/gu)].length;
+  const calls = indexCode.split('sessionRef?.rollIfNeeded()').length - 1;
+  assert.equal(sites, 1, `index.ts 里 rollIfNeeded 只该在 done() 里出现一次（含注释），实际 ${sites}`);
+  assert.equal(calls, 1, 'done() 里要用 sessionRef?.rollIfNeeded() 兜住所有说话路径');
+  assert.ok(
+    !indexCode.includes('.then(() =>\n        sessionStore.rollIfNeeded()'),
+    'chatWithPet 不许再单独查一次（会漏掉陪伴/一眼看）',
+  );
+  const done = bodyOf(indexCode, 'const done = (outcome: SpeakOutcome)');
+  assert.match(done, /if \(spec\.kind === 'say'\) void sessionRef\?\.rollIfNeeded\(\)/u, 'done() 里要按 say 收尾换卷');
+});
+
+test('换完卷抽卡片（11-18 缺口②）：转 DSH 的模型也要能攒卡，门槛 2 句', () => {
+  const remember = bodyOf(indexCode, 'const rememberCards = async (');
+  assert.match(remember, /if \(spoken\.length < 2\) return;/u, '门槛放宽到 2 句');
+  assert.ok(
+    !remember.includes('!usesOwnModel(found.conf)'),
+    '不许再用 usesOwnModel 一刀切（转 DSH 时卡片永远是 0 张）',
+  );
+  assert.match(remember, /if \(usesOwnModel\(found\.conf\)\)/u, '自己有模型才走网关');
+  assert.match(remember, /await generateChat\(\s*ctx,/u, '转 DSH 时借宿主聊天口抽卡');
+});

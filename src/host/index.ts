@@ -3239,6 +3239,9 @@ export function apply(ctx: any): void {
       } catch {
         /* 回调出错不该把队列搞挂 */
       }
+      // 【11-18 缺口①】换卷检查放在这里，不是「聊天说完才查」——
+      // 陪伴 / 一眼看 / 碎碎念的发言也进卷，只在聊天里查会漏掉它们，卷会一直涨。
+      if (spec.kind === 'say') void sessionRef?.rollIfNeeded().catch(() => undefined);
       pumpSpeak();
     };
     const onGuard = (): void => {
@@ -4398,24 +4401,41 @@ export function apply(ctx: any): void {
       .map((turn) => `${turn.kind === 'said' ? '你' : '他'}：${turn.text.replace(/\s+/gu, ' ').trim().slice(0, 80)}`)
       .filter((line) => line.length > 4)
       .slice(-12);
-    if (spoken.length < 4) return;
+    // 【11-18 缺口②】门槛从 4 句放宽到 2 句（哥哥：「条数放宽，限制字数即可」）——
+    // 短聊也有值得记的东西，卡库大小交给 CARD_MAX / CARD_TOTAL_CHARS 去管。
+    if (spoken.length < 2) return;
     const found = findPetInstance(readAllConfig(configPaths), 'main');
-    if (found === undefined || !usesOwnModel(found.conf)) return;
+    if (found === undefined) return;
     const prompt =
       '下面是一段刚聊完的对话。请挑出最多两条以后再聊会用到的长期事实（他是谁、习惯、约定、梗），' +
       '每条一行、不超过 30 字、不要编号不要解释；没有值得记的就输出一个「-」。\n\n' +
       spoken.join('\n');
     let out = '';
     try {
-      for await (const frame of gatewayFor(found.conf).chat({
-        messages: [
-          { role: 'system', text: '你只从对话里摘长期事实，不写评价、不寒暄。' },
-          { role: 'user', text: prompt },
-        ],
-        signal: AbortSignal.timeout(12_000),
-      })) {
-        if (frame.type === 'text' && typeof frame.text === 'string') out += frame.text;
-        if (frame.type === 'error') return;
+      if (usesOwnModel(found.conf)) {
+        for await (const frame of gatewayFor(found.conf).chat({
+          messages: [
+            { role: 'system', text: '你只从对话里摘长期事实，不写评价、不寒暄。' },
+            { role: 'user', text: prompt },
+          ],
+          signal: AbortSignal.timeout(12_000),
+        })) {
+          if (frame.type === 'text' && typeof frame.text === 'string') out += frame.text;
+          if (frame.type === 'error') return;
+        }
+      } else {
+        // 转给 DSH 的模型时自己没有网关，借宿主的聊天口（11-18 缺口②：这条路原来直接 return，
+        // 卡片永远是 0 张）
+        const result = await generateChat(
+          ctx,
+          '你只从对话里摘长期事实，不写评价、不寒暄。',
+          [],
+          prompt,
+          [],
+          configuredModel(found.conf, 'chatModel'),
+        );
+        if (result.ok !== true) return;
+        out = result.text;
       }
     } catch {
       return;
@@ -4737,9 +4757,7 @@ export function apply(ctx: any): void {
       dropHint('think');
       // 回复由 runSpeakTextInner 在**每句真的开播**时逐句写卷（11-18 m27977 统一口径），
       // 这里不再整段再记一次，否则卷里每条回复都会出现两遍。
-      void sayWithVoice(petId, generated.text, generated.image, priorityFor(heard.level)).then(() =>
-        sessionStore.rollIfNeeded().catch(() => undefined),
-      );
+      void sayWithVoice(petId, generated.text, generated.image, priorityFor(heard.level));
       // 同一份文本随返回值带出（叶子由 sayWithVoice 写，不是二选一）
       return { ok: true as const, text: generated.text, ...(generated.image ? { image: generated.image } : {}) };
     });
