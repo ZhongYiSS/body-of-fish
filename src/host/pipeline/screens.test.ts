@@ -42,7 +42,8 @@ test('坏行跳过；没有文件回空数组', async () => {
     const file = screenFileOf(dir, Date.now());
     const { appendFile } = await import('node:fs/promises');
     await appendFile(file, '{"at":123,"note":"被截断', 'utf8');
-    const back = await readScreens(dir, new Date().toISOString().slice(0, 10));
+    // 文件名按**本地日期**分（dayOf），别拿 toISOString 的 UTC 日期去读 —— 凌晨 0~8 点两者不同天
+    const back = await readScreens(dir, dayOf(Date.now()));
     assert.equal(back.length, 1);
     assert.equal(back[0].note, '好的行');
   } finally {

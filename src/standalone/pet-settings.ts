@@ -456,6 +456,11 @@ export function viewOf(config: unknown): Record<string, unknown> {
 /** 只改白名单字段，其余原样保留（含 pets 里其他条目、注释型键、未识别的第三方键） */
 export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   const next: Dict = { ...config };
+  // 改补丁之前的「当前嗓子块」：后面要把 live 存回它自己那一块（11-19：原来用重建后的值反推，
+  // 页面上一改字段就被存进了隔壁块）
+  const pickBefore = pickOf(next, asDict(next.model)?.tts);
+  // 改补丁之前那份真值：纯换块时要把它存回旧块（重建后的 model.tts 已经是新块的值了）
+  const liveBefore = voicePresetOf(asDict(next.model)?.tts);
   // 看图 / 声音各自的请求头（哥哥 11-17 m26607）：只对那个能力生效，写进 model.<能力>.extraHeaders
   const headerPatch = (raw: string | undefined): Record<string, string> | undefined => {
     if (raw === undefined) return undefined;
@@ -472,17 +477,10 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   };
   const visionHeaders = headerPatch(patch.visionHeaders);
   const ttsHeaders = headerPatch(patch.ttsHeaders);
-  if (visionHeaders !== undefined || ttsHeaders !== undefined) {
-    const model = asDict(next.model) ?? {};
-    const put = (name: 'vision' | 'tts', headers: Record<string, string> | undefined): void => {
-      if (headers === undefined) return;
-      const cap = asDict(model[name]) ?? {};
-      model[name] = { ...cap, extraHeaders: headers };
-    };
-    put('vision', visionHeaders);
-    put('tts', ttsHeaders);
-    next.model = model;
-  }
+  // 11-19 全量测试：请求头存在 model.<cap>.backend.extraHeaders（parseModelConfig 与页面回显都读这里），
+  // 原来写到了能力顶层 → 存进去就消失。这里只算值，真正并进 backend 在下面 touchesModel 里做。
+  const withHeaders = <T extends { backend: object }>(cap: T, headers: Record<string, string> | undefined): T =>
+    headers === undefined ? cap : { ...cap, backend: { ...cap.backend, extraHeaders: headers } };
   const pets = Array.isArray(config.pets) ? [...(config.pets as unknown[])] : [];
   const pet: Dict = { ...(asDict(pets[0]) ?? {}) };
   pet.id = typeof pet.id === 'string' && pet.id !== '' ? pet.id : 'main';
@@ -565,6 +563,9 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   // 看图 / 声音：只改 model 段里对应的一项，chat 与另一项原样搬过去（toConfigSection 会写全三项，
   // 所以必须先解析出完整配置再改 —— 直接手拼 model 段会把 chat 的 key 冲掉）。
   const touchesModel = [
+    // 11-19：只改会话头也要走这一段，否则整块被跳过
+    'visionHeaders',
+    'ttsHeaders',
     'visionMode',
     'visionEndpoint',
     'visionModel',
@@ -583,6 +584,16 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   ].some((key) => patch[key as keyof PetSettingsPatch] !== undefined);
   if (touchesModel) {
     const current = parseModelConfig(next.model);
+    // 能力自带请求头存在 backend.extraHeaders（remote 才有）；这里安全取出来再带进重建后的 backend
+    const keptHeaders = (backend: object): Record<string, string> | undefined => {
+      const raw = (backend as { extraHeaders?: unknown }).extraHeaders;
+      if (raw === null || typeof raw !== 'object') return undefined;
+      const out: Record<string, string> = {};
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === 'string') out[key] = value;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
     const build = (
       base: (typeof current)['vision'],
       mode: (typeof BACKENDS)[number] | undefined,
@@ -592,8 +603,12 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       apiKey: string | undefined,
       clearKey: boolean | undefined,
     ): (typeof current)['vision'] => {
+      const kept = keptHeaders(base.backend);
       const nextMode = mode ?? (base.enabled ? (base.backend.kind === 'local' ? 'local' : 'remote') : 'off');
-      if (nextMode === 'off') return { enabled: false, backend: { kind: 'local', endpoint: '' } };
+      if (nextMode === 'off') {
+        // 关掉这一项也要留住会话头：设置页允许先填、以后打开直接用（11-19）
+        return { enabled: false, backend: { kind: 'local', endpoint: '', ...(kept !== undefined ? { extraHeaders: kept } : {}) } };
+      }
       const backend = base.backend;
       if (nextMode === 'local') {
         // 空串 = 没填，不是"清掉"：本地后端没有地址就是哑的（11-16 声音丢失事故）
@@ -601,7 +616,15 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
         const typed = endpoint !== undefined ? endpoint.trim() : undefined;
         const point = typed !== undefined && typed !== '' ? typed : fallbackPoint;
         const name = model !== undefined ? model : backend.kind === 'session' ? '' : (backend.model ?? '');
-        return { enabled: true, backend: { kind: 'local', endpoint: point, ...(name ? { model: name } : {}) } };
+        return {
+          enabled: true,
+          backend: {
+            kind: 'local',
+            endpoint: point,
+            ...(name ? { model: name } : {}),
+            ...(kept !== undefined ? { extraHeaders: kept } : {}),
+          },
+        };
       }
       // 云端：地址/密钥可以单独填（哥哥 11-01 要求）；没填就沿用配置里已有的值，
       // 再没有才由宿主运行期从 AI 设置补全（见 host/index.ts 的 fillCloudBackend）。
@@ -622,11 +645,17 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
         clearKey === true ? '' : apiKey !== undefined && apiKey !== '' ? apiKey : (previous?.apiKey ?? '');
       return {
         enabled: true,
-        backend: { kind: 'remote', baseUrl: nextBaseUrl, model: name, ...(nextApiKey ? { apiKey: nextApiKey } : {}) },
+        backend: {
+          kind: 'remote',
+          baseUrl: nextBaseUrl,
+          model: name,
+          ...(nextApiKey ? { apiKey: nextApiKey } : {}),
+          ...(kept !== undefined ? { extraHeaders: kept } : {}),
+        },
       };
     };
     const vision = build(
-      current.vision,
+      withHeaders(current.vision, visionHeaders),
       patch.visionMode,
       patch.visionEndpoint,
       patch.visionModel,
@@ -635,7 +664,7 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       patch.clearVisionApiKey,
     );
     let tts = build(
-      current.tts,
+      withHeaders(current.tts, ttsHeaders),
       patch.voiceMode,
       patch.voiceEndpoint,
       patch.voiceModel,
@@ -707,6 +736,8 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     next.hint = merged;
   }
   const watchPatchTouched = [
+    // 11-19 全量测试：取景档位与窗口句柄原来不在名单里 → 校验通过却被静默丢掉（设置页改了不生效）
+    patch.watchMode, patch.watchWindowHwnd,
     patch.watchPrompt, patch.watchDetailPrompt, patch.watchCutAbs, patch.watchCutSpike,
     patch.watchCutGapSec, patch.watchIntegralLight,
     patch.watchStillWidth, patch.watchStillHeight,
@@ -769,16 +800,41 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     const stored = asDict(voice.presets) ?? {};
     const merged: Record<string, VoicePreset> = {};
     for (const key of VOICE_PICKS) merged[key] = (asDict(stored[key]) ?? {}) as VoicePreset;
-    const previous = pickByProtocolOf(asDict(next.model)?.tts);
+    const previous = pickBefore;
     const live = voicePresetOf(asDict(next.model)?.tts);
-    if (previous !== pick) merged[previous] = { ...live, ...(merged[previous] ?? {}) };
+    // 这次补丁有没有直接改嗓子字段（地址/模型/参考音/提示词/协议）——有就说明 live 属于**新选中那块**
+    const ttsEdited = [
+      patch.voiceMode,
+      patch.voiceEndpoint,
+      patch.voiceModel,
+      patch.voiceBaseUrl,
+      patch.voiceApiKey,
+      patch.clearVoiceApiKey,
+      patch.voiceProtocol,
+      patch.voiceRefAudio,
+      patch.voicePromptText,
+    ].some((value) => value !== undefined);
+    // 优先级固定成：这次显式传的 presets > 刚按补丁重建的 live > 老存档。
+    // 11-19 全量测试查出两处反了：①切走时旧存档压过 live（改完一切档位就弹回）
+    // ②选中那一块用 live 压住 incoming（页面上填的新值存不进去）。
     if (patch.voicePresets !== undefined) {
       for (const key of VOICE_PICKS) {
         const incoming = patch.voicePresets[key];
         if (incoming !== undefined) merged[key] = { ...(merged[key] ?? {}), ...incoming } as VoicePreset;
       }
     }
-    merged[pick] = { ...live, ...(merged[pick] ?? {}) };
+    const incomingPick = patch.voicePresets?.[pick];
+    if (previous !== pick && !ttsEdited) {
+      // 纯换块：把当前这套（live）存进它自己那一块，新选中的那块用存档 + 这次显式传的字段。
+      // live 只属于 previous，绝不能拿来覆盖新块（否则切回 tts 会带上 system 的字段）。
+      merged[previous] = { ...(merged[previous] ?? {}), ...liveBefore };
+      merged[pick] = { ...(merged[pick] ?? {}), ...(incomingPick ?? {}) };
+    } else if (previous !== pick) {
+      // 换块同时又改了字段：改动属于**新选中的那块**（页面上填的就是这一页）
+      merged[pick] = { ...(merged[pick] ?? {}), ...live, ...(incomingPick ?? {}) };
+    } else {
+      merged[pick] = { ...(merged[pick] ?? {}), ...live, ...(incomingPick ?? {}) };
+    }
     const modelSection = { ...(asDict(next.model) ?? {}) };
     modelSection.tts = ttsFromPreset(pick, merged[pick]);
     next.model = modelSection as typeof next.model;

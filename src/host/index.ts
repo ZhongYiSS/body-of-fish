@@ -6680,8 +6680,37 @@ export function apply(ctx: any): void {
       obj: ok ? { ok: true, data: result.obj } : { ok: false, error: result.obj },
     };
   };
-  const v1Forward = async (target: string, method: string, body?: string): Promise<RouteResult> =>
-    v1Envelope(await handlePetRoute(`${ROUTE_PREFIX}/${target}`, method, body));
+  // 内部路由里有几条把 pet 放在**查询串**（/broadcast?pet=main），/v1 的调用方习惯写在 body 里。
+  // 这里统一搬一次，免得 /v1/show 被回「pet 必填」——11-19 全量测试逮到。
+  const V1_PET_QUERY = new Set(['broadcast', 'say', 'look', 'anim', 'throw', 'lock', 'position', 'lyric']);
+  const V1_SURFACE_QUERY = new Set(['broadcast', 'lyric']);
+  const surfaceOfBody = (body?: string): string | undefined => {
+    if (body === undefined || body === '') return undefined;
+    try {
+      const parsed = JSON.parse(body) as { surface?: unknown };
+      return typeof parsed.surface === 'string' && parsed.surface.trim() !== '' ? parsed.surface.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const petOfBody = (body?: string): string => {
+    if (body === undefined || body === '') return '';
+    try {
+      const parsed = JSON.parse(body) as { pet?: unknown };
+      return typeof parsed.pet === 'string' ? parsed.pet.trim() : '';
+    } catch {
+      return '';
+    }
+  };
+  const v1Forward = async (target: string, method: string, body?: string): Promise<RouteResult> => {
+    const pet = V1_PET_QUERY.has(target) ? petOfBody(body) : '';
+    // /broadcast、/lyric 还要 surface（web / desktop / both / any）；对外门面默认 any（两头都写）
+    const query: string[] = [];
+    if (pet !== '') query.push(`pet=${encodeURIComponent(pet)}`);
+    if (V1_SURFACE_QUERY.has(target)) query.push(`surface=${encodeURIComponent(surfaceOfBody(body) ?? 'any')}`);
+    const suffix = query.length === 0 ? '' : `?${query.join('&')}`;
+    return v1Envelope(await handlePetRoute(`${ROUTE_PREFIX}/${target}${suffix}`, method, body));
+  };
   const V1_DO_ROUTES: Readonly<Record<string, string>> = {
     anim: 'anim',
     throw: 'throw',
