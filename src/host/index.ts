@@ -231,6 +231,7 @@ import { createSearchRunner, failedNote, parseToolCall, SEARCH_TOOL_HINT } from 
 import { pruneDir } from './retention';
 import { readTailLines } from './log-tail';
 import { looksLikeEcho } from './memory-echo';
+import { createVoicePlayer } from './core/voice-player';
 import { playbackWatchdogMs, systemPlayerCommand } from './core/sound-player';
 import { createLyricAgent } from './lyric-agent';
 import {
@@ -1382,7 +1383,9 @@ export function apply(ctx: any): void {
             return '';
           }
           // 哥哥 11-09：看一眼也走同一个 30 分钟上下文 +「刚看到」，别和对话隔离开
-          const system = petSystemPrompt(now) + (await recentSightBlock());
+          // 【汐儿 · 11-18 m27977】屏幕想也要知道自己刚说过什么、哥哥刚说过什么，
+          // 否则她会对着屏幕反复说同一句（哥哥报的「重复的话」）。
+          const system = petSystemPrompt(now) + (await memoryBlockFor('陪伴')) + (await recentSightBlock());
           const history = await recentMessages();
           const pool =
             now.conf.chatImageEnabled === true
@@ -2317,7 +2320,7 @@ export function apply(ctx: any): void {
       const found = findPetInstance(readAllConfig(configPaths), 'main');
       if (!found) return fail('找不到桌宠配置');
       // 刚看到的那张图本身就是这次的话头；再带上最近 10 分钟的笔记（如果陪伴同时开着）
-      const system = petSystemPrompt(found) + (await recentSightBlock());
+      const system = petSystemPrompt(found) + (await memoryBlockFor('看一眼')) + (await recentSightBlock());
       const pool =
         found.conf.chatImageEnabled === true
           ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
@@ -2392,7 +2395,27 @@ export function apply(ctx: any): void {
    * 正在播的那条（普通播放，含对话/陪伴/桥）：记它什么时候开的、最晚该在什么时候结束。
    * 开新句前先看一眼，超过 deadline 还活着就当成卡死直接掐掉——不然它永远占着嗓子。
    */
-  let activePlay: { child: { kill: () => void }; startedAtMs: number; budgetMs: number } | null = null;
+  let activePlay: {
+    child: { kill: () => void };
+    startedAtMs: number;
+    budgetMs: number;
+    /** 正在播的临时音频；打断时连它的停旗标一起清 */
+    file: string;
+    /** 淡出用的停旗标文件：写一下，播放器自己把音量降到 0 再收（哥哥 11-18 m27977） */
+    stopFile: string;
+  } | null = null;
+  /**
+   * 常驻嗓子：一个养着 MediaPlayer 的 PowerShell，每句只多 ~200ms（现起要 1.7 秒）。
+   * 起不来就 `ready === false`，播放退回 ffplay。
+   */
+  const voicePlayer = createVoicePlayer();
+  // 开机就预热常驻嗓子：不然第一句话要等 PowerShell 起来（1.5 秒），字和声就错开了
+  ctx.effect(() => {
+    voicePlayer.warm();
+    return () => {
+      voicePlayer.dispose();
+    };
+  });
   /** 现在挂在屏幕上的那句气泡是谁写的（打断时要跟着收掉，别「没声音了字还挂着」）。 */
   let bubbleOwner: { petId: string; source: 'chat' | 'companion' } | null = null;
   /** 陪伴刚说出口、还没真正出声的那句话（等 runSpeakClip 播放开始时写气泡） */
@@ -2410,10 +2433,29 @@ export function apply(ctx: any): void {
     if (bump) epoch += 1;
     const playing = activePlay;
     activePlay = null;
-    try {
-      playing?.child.kill();
-    } catch {
-      /* 旧进程可能已经退了 */
+    // 【汐儿 · 11-18 m27977】哥哥要「淡出，不要硬切」：系统播放器一边播一边看停旗标，
+    // 看到就把音量分 10 步降到 0；这里只负责写旗标，0.9 秒还没收再硬杀（播放器卡死那档）。
+    if (playing !== null && playing.stopFile !== '') {
+      try {
+        writeFileSync(playing.stopFile, '1');
+      } catch {
+        /* 写不进去就交给下面的兜底 */
+      }
+      const child = playing.child;
+      const late = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          /* 已经退了 */
+        }
+      }, 900);
+      late.unref?.();
+    } else {
+      try {
+        playing?.child.kill();
+      } catch {
+        /* 旧进程可能已经退了 */
+      }
     }
     if (bubbleOwner !== null) {
       const owner = bubbleOwner;
@@ -2600,6 +2642,12 @@ export function apply(ctx: any): void {
         if (settled) return;
         settled = true;
         clearWatchdog();
+        // 停旗标不清掉，下次同名字的文件（基本不会重名，但别留垃圾）
+        try {
+          rmSync(`${file}.stop`, { force: true });
+        } catch {
+          /* 没有就算了 */
+        }
         if (activePlay !== null && (current === null || activePlay.child === current)) activePlay = null;
         removeVoiceFile(file);
         resolve();
@@ -2614,11 +2662,22 @@ export function apply(ctx: any): void {
         resolve();
         return;
       }
+      /** 停旗标：系统播放器看到它就淡出收尾（打断用）。 */
+      const stopFile = `${file}.stop`;
       const fallback = (): void => {
-        // ffplay 起不来（机器上没装 ffmpeg）——换 Windows 自带播放，别一声不吭就没声。
-        const sys = systemPlayerCommand(file, mime, voiceVolume());
-        noteVoiceIssue(`ffplay 起不来，改用 Windows 自带播放器 | ${mime} ${audio.length}B`);
-        run(sys.command, sys.args, 'system');
+        // 系统播放器起不来（个别机器没有 WPF 组件）——退回 ffplay，别一声不吭就没声。
+        const volume = voiceVolume();
+        const ffplayBin =
+          process.env.DSH_PET_FFPLAY?.trim() ||
+          (existsSync('D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe')
+            ? 'D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe'
+            : 'ffplay');
+        noteVoiceIssue(`系统播放器起不来，改用 ffplay | ${mime} ${audio.length}B`);
+        run(
+          ffplayBin,
+          ['-nodisp', '-autoexit', '-loglevel', 'quiet', ...(volume < 100 ? ['-volume', String(volume)] : []), file],
+          'ffplay',
+        );
       };
       const expectedMs = audioDurationMs(audio);
       const budgetMs = playbackWatchdogMs(expectedMs);
@@ -2631,7 +2690,7 @@ export function apply(ctx: any): void {
         let failed = false;
         const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
         current = child;
-        activePlay = { child, startedAtMs, budgetMs };
+        activePlay = { child, startedAtMs, budgetMs, file, stopFile };
         // 「开始播」也留一行：卡死的时候至少能看出是「合成没出来」还是「合成出来了没播」。
         noteVoiceIssue(
           `start via=${via} ${mime} ${audio.length}B expected=${expectedMs}ms budget=${budgetMs}ms volume=${voiceVolume()}`,
@@ -2658,7 +2717,8 @@ export function apply(ctx: any): void {
         child.on('error', (err: Error) => {
           failed = true;
           noteVoiceIssue(`error via=${via} ${err.message} | ${mime} ${audio.length}B`);
-          if (via === 'ffplay') {
+          if (via === 'system') {
+            // 系统播放器起不来 → 退回 ffplay（11-15 外部用户报过没装 ffmpeg 的那类机器）
             fallback();
             return;
           }
@@ -2677,15 +2737,45 @@ export function apply(ctx: any): void {
           finish();
         });
       };
-      const ffplay =
-        process.env.DSH_PET_FFPLAY?.trim() ||
-        (existsSync('D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe') ? 'D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe' : 'ffplay');
-      const volume = voiceVolume();
-      run(
-        ffplay,
-        ['-nodisp', '-autoexit', '-loglevel', 'quiet', ...(volume < 100 ? ['-volume', String(volume)] : []), file],
-        'ffplay',
-      );
+      // 【汐儿 · 11-18 m27977】首选**常驻**的嗓子（core/voice-player.ts）：
+      // 它一直养着一个 MediaPlayer，每句只多 ~200ms；现起 PowerShell 要 1.7 秒，
+      // 每句都慢这么多，字和声就彻底错开了。它能一边播一边降音量，打断才是「淡出」。
+      // 常驻进程没起来（个别机器没有 WPF）→ 退回 ffplay：有声音比淡出要紧。
+      if (voicePlayer.ready && audio.length > 0) {
+        clearWatchdog();
+        const startedAtMs = Date.now();
+        // 常驻嗓子的「子进程」就是这个播放器本身：stopLoud 调 child.kill() 即 `voicePlayer.stop()`
+        activePlay = { child: { kill: () => voicePlayer.stop() }, startedAtMs, budgetMs, file, stopFile };
+        noteVoiceIssue(
+          `start via=daemon ${mime} ${audio.length}B expected=${expectedMs}ms budget=${budgetMs}ms volume=${voiceVolume()}`,
+        );
+        watchdog = setTimeout(() => {
+          noteVoiceIssue(`timeout via=daemon cost=${Date.now() - startedAtMs}ms expected=${expectedMs}ms stop`);
+          voicePlayer.stop();
+          fireStart();
+          finish();
+        }, budgetMs);
+        void voicePlayer
+          .play(file, voiceVolume(), () => setTimeout(fireStart, VOICE_START_DELAY_MS))
+          .then((result) => {
+            if (!result.ok) {
+              noteVoiceIssue(`daemon 播不出来，改用 ffplay | ${mime} ${audio.length}B`);
+              fallback();
+              return;
+            }
+            noteVoiceIssue(
+              `exit=0 via=daemon faded=${result.faded} cost=${result.endedAtMs - startedAtMs}ms ${mime} ${audio.length}B`,
+            );
+            finish();
+          })
+          .catch((error: unknown) => {
+            noteVoiceIssue(`daemon 出错 ${error instanceof Error ? error.message : String(error)}`);
+            finish();
+          });
+        return;
+      }
+      const sys = systemPlayerCommand(file, mime, voiceVolume(), stopFile);
+      run(sys.command, sys.args, 'system');
     });
   };
   /**
@@ -2955,6 +3045,12 @@ export function apply(ctx: any): void {
           return;
         }
         bubbleOwner = { petId, source };
+        // 【汐儿 · 11-18 m27977】上下文两边同步：她**真说出口**的每句话都在这一刻进卷。
+        // 以前只有对话那条路记一次整段（chatWithPet），陪伴 / 一眼看 / 说一句说的话一句都不进卷，
+        // 结果她在陪伴里刚说完什么，转头聊天完全不知道 —— 哥哥说的「会说重复的话」就是这么来的。
+        void sessionRef
+          ?.append({ kind: 'said', text: line })
+          .catch(() => undefined);
         writeSayBubble(
           petId,
           source,
@@ -4639,8 +4735,8 @@ export function apply(ctx: any): void {
       //（ear-busy，不出声也不冒泡）→ show() 永远不执行 → 状态永远停在【在想】= 死锁。
       setEarPhase('idle');
       dropHint('think');
-      // 回复写进 S；有嗓子时气泡时长跟着音频走（见 sayWithVoice）
-      void sessionStore.append({ kind: 'said', text: generated.text }).catch(() => {});
+      // 回复由 runSpeakTextInner 在**每句真的开播**时逐句写卷（11-18 m27977 统一口径），
+      // 这里不再整段再记一次，否则卷里每条回复都会出现两遍。
       void sayWithVoice(petId, generated.text, generated.image, priorityFor(heard.level)).then(() =>
         sessionStore.rollIfNeeded().catch(() => undefined),
       );

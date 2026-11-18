@@ -142,10 +142,11 @@ test('speakBudgetMs：短句 15 秒起底，长句封顶 60 秒', () => {
   assert.equal(speakBudgetMs('啊'.repeat(1_000)), 60_000);
 });
 
-test('jobGuardMs：知道音频时长就按时长 + 5 秒，封顶 60 秒', () => {
-  assert.equal(jobGuardMs({ text: '你好', kind: 'say' }, 3_000), 8_000);
+test('jobGuardMs：知道音频时长就按时长 + 5 秒，下限 15 秒、封顶 60 秒', () => {
+  // 11-18 m27977：下限从 6 秒提到 15 秒，别把长句掐断
+  assert.equal(jobGuardMs({ text: '你好', kind: 'say' }, 3_000), 15_000);
   assert.equal(jobGuardMs({ text: '你好', kind: 'say' }, 58_000), 60_000);
-  assert.equal(jobGuardMs({ text: '你好', kind: 'say' }, 500), 6_000);
+  assert.equal(jobGuardMs({ text: '你好', kind: 'say' }, 500), 15_000);
 });
 
 test('jobGuardMs：不知道时长按字数估', () => {
@@ -155,10 +156,10 @@ test('jobGuardMs：不知道时长按字数估', () => {
   assert.equal(jobGuardMs({ text: '好', kind: 'say' }, Number.NaN), 15_000);
 });
 
-test('playGuardMs：出声阶段从开始播放算，音频时长 + 3 秒', () => {
-  assert.equal(playGuardMs(5_000), 8_000);
-  assert.equal(playGuardMs(500), 6_000);
-  assert.equal(playGuardMs(120_000), 123_000);
+test('playGuardMs：出声阶段从开始播放算，1.5 倍时长 + 8 秒、最低 20 秒', () => {
+  assert.equal(playGuardMs(5_000), 20_000);
+  assert.equal(playGuardMs(500), 20_000);
+  assert.equal(playGuardMs(120_000), 188_000);
   assert.equal(playGuardMs(), 60_000);
   assert.equal(playGuardMs(Number.NaN), 60_000);
   assert.equal(playGuardMs(10_000_000), 300_000);

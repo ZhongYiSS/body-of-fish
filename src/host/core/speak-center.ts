@@ -61,12 +61,14 @@ export const SYNTH_GUARD_MS = 30_000;
  */
 export function playGuardMs(audioMs?: number): number {
   const known = audioMs !== undefined && Number.isFinite(audioMs) && audioMs > 0;
-  const raw = known ? audioMs + 3_000 : 60_000;
-  return Math.min(300_000, Math.max(6_000, Math.round(raw)));
+  // 【汐儿 · 11-18 m27977】以前是「时长 + 3 秒、最少 6 秒」：估算偏短就会误杀正常的长句
+  // （11-18 14:40 那条 speak-stuck over 6000ms，真实音频 8 秒）。改成 1.5 倍 + 8 秒、最低 20 秒。
+  const raw = known ? Math.round(audioMs * 1.5) + 8_000 : 60_000;
+  return Math.min(300_000, Math.max(20_000, raw));
 }
 
 /** 单条上限的上下限（哥哥 11-15：保底 60 秒够） */
-const GUARD_MIN_MS = 6_000;
+const GUARD_MIN_MS = 15_000;
 const GUARD_MAX_MS = 60_000;
 
 /** 估算一句话要念多久：4 秒起底，每字 250 毫秒，封顶 60 秒（中文正常语速约 4~5 字/秒） */

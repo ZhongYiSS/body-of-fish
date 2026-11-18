@@ -90,3 +90,19 @@ test('每盏任务灯都有 60/90 秒兜底（11-18 自查：加了 thinkScreen 
     assert.match(table, new RegExp(`\\b${id}:\\s*\\d`), `灯 ${id} 没在 LAMP_TTL_MS 里，界面可能永久挂着`);
   }
 });
+
+test('上下文两边同步（11-18 m27977）：她说出口的话只在开播那一刻写一次卷', () => {
+  // 以前是 chatWithPet 整段记一次，陪伴 / 一眼看一句都不记 —— 所以她会重复
+  const said = indexCode.split("kind: 'said'").length - 1;
+  assert.equal(said, 1, "index.ts 里 kind: 'said' 只该有一处（runSpeakTextInner 的开播回调）");
+  assert.ok(indexCode.includes("?.append({ kind: 'said', text: line })"), '逐句写卷要在 show() 里');
+  assert.ok(
+    !indexCode.includes("sessionStore.append({ kind: 'said', text: generated.text })"),
+    'chatWithPet 不许再整段双写',
+  );
+});
+
+test('上下文两边同步：屏幕想也带记忆块（陪伴 / 一眼看各一处）', () => {
+  assert.ok(indexCode.includes("memoryBlockFor('陪伴')"), '陪伴的 system 要带 memoryBlock');
+  assert.ok(indexCode.includes("memoryBlockFor('看一眼')"), '一眼看的 system 要带 memoryBlock');
+});
