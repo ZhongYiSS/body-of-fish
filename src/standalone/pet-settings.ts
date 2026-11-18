@@ -163,9 +163,13 @@ const patchSchema = z
     visionBaseUrl: urlField(2048).optional(),
     visionApiKey: z.string().trim().max(8192).optional(),
     clearVisionApiKey: z.boolean().optional(),
+    /** 显式清空识图自己的地址（本地地址 + 云端接口地址）：空串本身按「不修改」处理，清空必须走这个开关 */
+    clearVisionAddress: z.boolean().optional(),
     voiceBaseUrl: urlField(2048).optional(),
     voiceApiKey: z.string().trim().max(8192).optional(),
     clearVoiceApiKey: z.boolean().optional(),
+    /** 显式清空嗓子自己的地址（同 clearVisionAddress） */
+    clearVoiceAddress: z.boolean().optional(),
     // 【汐儿 · 11-10 m18312】游戏陪伴：提示词全文可改 + 突变评分/尺寸/开口闸可调。
     // 空串 = 用内置默认（页面上的「恢复默认」就是写空串以外的默认全文，两者都认）。
     watchPrompt: z.string().max(16000).optional(),
@@ -579,12 +583,14 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     'visionBaseUrl',
     'visionApiKey',
     'clearVisionApiKey',
+    'clearVisionAddress',
     'voiceMode',
     'voiceEndpoint',
     'voiceModel',
     'voiceBaseUrl',
     'voiceApiKey',
     'clearVoiceApiKey',
+    'clearVoiceAddress',
     'voiceProtocol',
     'voiceRefAudio',
     'voicePromptText',
@@ -609,6 +615,7 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       baseUrl: string | undefined,
       apiKey: string | undefined,
       clearKey: boolean | undefined,
+      clearAddress?: boolean,
     ): (typeof current)['vision'] => {
       const kept = keptHeaders(base.backend);
       const nextMode = mode ?? (base.enabled ? (base.backend.kind === 'local' ? 'local' : 'remote') : 'off');
@@ -621,7 +628,8 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
         // 空串 = 没填，不是"清掉"：本地后端没有地址就是哑的（11-16 声音丢失事故）
         const fallbackPoint = backend.kind === 'local' ? backend.endpoint : '';
         const typed = endpoint !== undefined ? endpoint.trim() : undefined;
-        const point = typed !== undefined && typed !== '' ? typed : fallbackPoint;
+        // 11-19 哥哥：「地址要能清」——空串默认仍按「不修改」，只有显式 clearAddress 才真清
+        const point = clearAddress === true ? '' : typed !== undefined && typed !== '' ? typed : fallbackPoint;
         const name = model !== undefined ? model : backend.kind === 'session' ? '' : (backend.model ?? '');
         return {
           enabled: true,
@@ -647,7 +655,8 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
             ? ''
             : (backend.model ?? '');
       const typedUrl = baseUrl !== undefined ? baseUrl.trim() : undefined;
-      const nextBaseUrl = typedUrl !== undefined && typedUrl !== '' ? typedUrl : (previous?.baseUrl ?? '');
+      const nextBaseUrl =
+        clearAddress === true ? '' : typedUrl !== undefined && typedUrl !== '' ? typedUrl : (previous?.baseUrl ?? '');
       const nextApiKey =
         clearKey === true ? '' : apiKey !== undefined && apiKey !== '' ? apiKey : (previous?.apiKey ?? '');
       return {
@@ -669,6 +678,7 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       patch.visionBaseUrl,
       patch.visionApiKey,
       patch.clearVisionApiKey,
+      patch.clearVisionAddress,
     );
     let tts = build(
       withHeaders(current.tts, ttsHeaders),
@@ -678,6 +688,7 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       patch.voiceBaseUrl,
       patch.voiceApiKey,
       patch.clearVoiceApiKey,
+      patch.clearVoiceAddress,
     );
     // 发声协议只挂在 tts 上；切回 openai 时把 sovits 专有字段一并丢掉（配置文件别留幽灵字段）。
     // 不论这次有没有显式传协议，都要把旧协议带过来——否则一次普通保存就会把 protocol 抹掉，
@@ -814,6 +825,7 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       patch.voiceBaseUrl,
       patch.voiceApiKey,
       patch.clearVoiceApiKey,
+      patch.clearVoiceAddress,
       patch.voiceProtocol,
       patch.voiceRefAudio,
       patch.voicePromptText,
