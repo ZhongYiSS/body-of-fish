@@ -415,8 +415,6 @@ export const petSettingsScript = `
       }
       hwndSel.value = want;
     }
-    const mergeBox = get('mergeLook');
-    if (mergeBox) mergeBox.checked = data.mergeLook !== false;
     const sess = get('subtitleSessData');
     if (sess) sess.value = typeof data.subtitleSessData === 'string' ? data.subtitleSessData : '';
     if (data.watchPromptDefault || data.watchDetailPromptDefault) {
@@ -494,7 +492,6 @@ export const petSettingsScript = `
       watchPrompt: get('watchPrompt') ? get('watchPrompt').value : undefined,
       watchMode: get('watchMode') ? get('watchMode').value : undefined,
       watchWindowHwnd: get('watchWindowHwnd') ? Number(get('watchWindowHwnd').value) : undefined,
-      mergeLook: get('mergeLook') ? get('mergeLook').checked : undefined,
       watchDetailPrompt: get('watchDetailPrompt') ? get('watchDetailPrompt').value : undefined,
       subtitleSessData: get('subtitleSessData') ? get('subtitleSessData').value.trim() : undefined,
     };

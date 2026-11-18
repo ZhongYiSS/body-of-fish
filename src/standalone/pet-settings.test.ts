@@ -487,3 +487,26 @@ test('设置页里有这三个控件，且都在「其他」页签', () => {
   assert.ok(more >= 0);
   assert.ok(petSettingsPage.indexOf('id="contextRollChars"') > more, '这三个控件要落在「其他」页签里');
 });
+
+// 【汐儿 · 11-19 全量测试】以前非法地址返回 200 却静默不保存，用户以为存上了；现在直接报错点名。
+test('地址字段写错要报错点名，别静默丢', () => {
+  for (const key of ['visionEndpoint', 'voiceEndpoint', 'visionBaseUrl', 'voiceBaseUrl']) {
+    assert.throws(
+      () => validatePetSettings({ [key]: 'QA 测试值' }),
+      new RegExp(`出错的字段：${key}`, 'u'),
+      `${key} 应该被拒`,
+    );
+    assert.throws(() => validatePetSettings({ [key]: 'api.deepseek.com' }), /出错的字段/u, `${key} 缺协议头也要拒`);
+    // 空串是「不填 / 沿用」，必须放行
+    assert.doesNotThrow(() => validatePetSettings({ [key]: '' }));
+    // 正常地址必须放行（含端口和路径）
+    assert.doesNotThrow(() => validatePetSettings({ [key]: 'http://127.0.0.1:9880/tts' }));
+    assert.doesNotThrow(() => validatePetSettings({ [key]: 'https://api.deepseek.com/v1' }));
+  }
+});
+
+// 【汐儿 · 11-19】mergeLook 是假功能留下的死键（陪伴本来就是一次调用），schema 已删。
+test('mergeLook 死键已删掉（再传就是未知字段）', () => {
+  assert.throws(() => validatePetSettings({ mergeLook: true }), /出错的字段：mergeLook/u);
+  assert.ok(!petSettingsPage.includes("get('mergeLook')"), '页面不该再读 mergeLook');
+});

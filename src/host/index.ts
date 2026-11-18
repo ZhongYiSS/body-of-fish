@@ -1610,13 +1610,6 @@ export function apply(ctx: any): void {
     const value = watchSection().windowHwnd;
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
   };
-  /** 识图与说话合成一次调用（哥哥 11-16 m21310：有些模型没有识图能力，交给用户自己选）。 */
-  const mergeLookEnabled = (): boolean => {
-    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-    const model = (conf.model ?? {}) as Record<string, unknown>;
-    // 哥哥 11-16 m21452：「默认开，大部分人在用的都是带识图的模型」
-    return model.mergeLook !== false;
-  };
   /** B站登录信息（看视频抓字幕用）；没填就是空串。 */
   const subtitleSessData = (): string => {
     const section = (readAllConfig(configPaths)[0] as Record<string, unknown> | undefined)?.subtitle;

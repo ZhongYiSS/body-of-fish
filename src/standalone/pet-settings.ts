@@ -59,6 +59,16 @@ const voicePresetSchema = z
 const HOTKEY_PATTERN = /^(?:[A-Za-z0-9]+\+)*[A-Za-z0-9]+$/;
 
 /** 数字用整数：像素、px 字号、百分比样子的物理参数都不需要小数，省得 UI 与文件互相抖动 */
+/** 地址字段：空串（= 不填/沿用）或 http(s):// 开头；写错当场报错点名，不静默丢（11-19 全量测试发现过） */
+const urlField = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .refine((value) => value === '' || /^https?:\/\/[^\s/]+/u.test(value), {
+      message: '地址要写 http(s):// 开头，或者留空',
+    });
+
 const patchSchema = z
   .object({
     name: z.string().trim().min(1).max(24).optional(),
@@ -107,10 +117,10 @@ const patchSchema = z
     // （host/core/model-config.ts 的 parseModelConfig 读同一份）。
     // 云端 = 复用 AI 设置里的地址与密钥（host 侧运行期补全），这里只填模型名。
     visionMode: z.enum(BACKENDS).optional(),
-    visionEndpoint: z.string().trim().max(512).optional(),
+    visionEndpoint: urlField(512).optional(),
     visionModel: z.string().trim().max(200).optional(),
     voiceMode: z.enum(BACKENDS).optional(),
-    voiceEndpoint: z.string().trim().max(512).optional(),
+    voiceEndpoint: urlField(512).optional(),
     voiceModel: z.string().trim().max(200).optional(),
     // 发声协议：openai = 标准 /audio/speech；sovits = GPT-SoVITS 的 GET /tts。
     // 参考音是 GSV 的命门（音色全靠这几秒），prompt_text 必须与参考音逐字一致。
@@ -120,8 +130,6 @@ const patchSchema = z
     // 【汐儿 · 11-16 m21257】取景三档 + 手动模式选的窗口
     watchMode: z.enum(['full', 'auto', 'window']).optional(),
     watchWindowHwnd: z.number().int().min(0).max(99_999_999).optional(),
-    // 【汐儿 · 11-16 m21452】识图与说话合成一次（默认开）
-    mergeLook: z.boolean().optional(),
     // 【汐儿 · 11-15】播放音量 0~100（只影响播放，不改合成）
     voicePick: z.enum(VOICE_PICKS).optional(),
     voicePresets: z
@@ -152,10 +160,10 @@ const patchSchema = z
     // 【11-01 哥哥第 3 条】识图/声音选「云端」时，接口地址与密钥**可以单独填**，
     // 不再只能沿用对话模型那份。语义：留空 = 沿用已有值；再空 = 宿主运行期从 AI 设置补
     // （fillCloudBackend 只补空位，所以这里填了就优先）。密钥不回显，只回 has 标记。
-    visionBaseUrl: z.string().trim().max(2048).optional(),
+    visionBaseUrl: urlField(2048).optional(),
     visionApiKey: z.string().trim().max(8192).optional(),
     clearVisionApiKey: z.boolean().optional(),
-    voiceBaseUrl: z.string().trim().max(2048).optional(),
+    voiceBaseUrl: urlField(2048).optional(),
     voiceApiKey: z.string().trim().max(8192).optional(),
     clearVoiceApiKey: z.boolean().optional(),
     // 【汐儿 · 11-10 m18312】游戏陪伴：提示词全文可改 + 突变评分/尺寸/开口闸可调。
@@ -416,7 +424,6 @@ export function viewOf(config: unknown): Record<string, unknown> {
     })(),
     watchWindowHwnd: asInt(watchSectionRaw.windowHwnd, 0, 0, 99_999_999),
     // 识图与说话合成一次（默认开，11-16 m21452）：放在 model 段顶层，不属于任何一项能力
-    mergeLook: asDict(root.model)?.mergeLook !== false,
     // B站 SESSDATA：回显（本地配置，不往外发），没填就是空串
     subtitleSessData: (() => {
       const section = asDict(root.subtitle);
@@ -789,9 +796,6 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     next.watch = watch;
   }
   // 识图与说话合成一次：写在 model 段顶层（11-16 m21452）
-  if (patch.mergeLook !== undefined) {
-    next.model = { ...(asDict(next.model) ?? {}), mergeLook: patch.mergeLook };
-  }
   // 【汐儿 · 11-17 第 5 批（三）】嗓子四块：把四套字段存进 voice.presets，并把选中的那套套进 model.tts。
   //   放在最后，保证它压过上面按 voiceMode/voiceProtocol 重建出来的那份（老字段继续兼容）。
   if (patch.voicePick !== undefined || patch.voicePresets !== undefined) {
