@@ -156,6 +156,7 @@ import { parsePlaybackPath, parseWaitQuery, PlaybackStore } from './playback';
 import { PoseStore, normalizePoseInput } from './pose';
 import { SURFACE_TEXT, displayCovers, normalizeSurface, type Surface } from './surface';
 import {
+  invalidateConfigCache,
   findPetInstance,
   flattenPetList,
   ID_FORBIDDEN,
@@ -2516,6 +2517,19 @@ export function apply(ctx: any): void {
     },
   });
   /**
+   * 第 4 级「手动」（11-18 补）：他亲手点的、按的，比屏幕上正在跑的「想」要紧。
+   *
+   * 只做两件事：记一条 command 事件进账本；把正在跑的**屏幕想**掐掉（不动主聊天——
+   * 他点菜单不代表不想听完她正在回的那句话）。
+   */
+  const noteCommand = (source: 'menu' | 'hotkey' | 'bridge', text: string): void => {
+    const command = makeEvent({ kind: 'command', source, text });
+    noteSense(describeEvent(command));
+    const stopped = mind.cancel('screen', `manual-${source}`);
+    if (stopped > 0) noteTo('mind', `preempt screen=${stopped} by=${source}`);
+  };
+
+  /**
    * 「屏幕想」：陪伴/一眼看的生成也登记进并发表（session='screen'，2 级）。
    * 4/5 级的手动动作来了会把它掐掉；底层支持 AbortSignal 的那条（网关）真掐，DSH 那条只登记。
    */
@@ -3482,6 +3496,8 @@ export function apply(ctx: any): void {
     const raw = (readUserConfig(configPaths) ?? {}) as Record<string, unknown>;
     mutate(raw);
     writeFileSync(configPaths.userFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+    // 【11-18 10.5】写完立刻作废读盘缓存：同一毫秒内写完又读，光靠 mtime 分不出来
+    invalidateConfigCache();
   };
   /** 自动碎碎念的总开关：写在 `pets[].whisperEnabled`（实例级，和设置页那个勾是同一个值） */
   const setWhisperEnabled = (enabled: boolean): void => {
@@ -3673,6 +3689,8 @@ export function apply(ctx: any): void {
   const runPetMenuAction = async (label: string): Promise<void> => {
     const action = parsePetMenuLabel(label);
     if (!action) return;
+    // 【11-18】第 4 级：他亲手点的菜单项 → 记账 + 让屏幕想让路（打开菜单本身不算）
+    noteCommand('menu', label.slice(0, 24));
     let result: { ok: boolean; message?: string };
     switch (action.kind) {
       case 'look':
@@ -5255,6 +5273,8 @@ export function apply(ctx: any): void {
       if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
       // servicesProvider 里已经做了 fillCloudBackend（云端留空 → 沿用 AI 设置那一份）
       const services = servicesProvider(petId);
+      // 【11-18】手动看一眼 = 4 级：先把正在跑的屏幕想掐掉，免得一会儿两句一起冒
+      noteCommand('hotkey', '看一眼');
       const file = typeof parsedLook.file === 'string' ? parsedLook.file.trim() : '';
       if (!file) return { kind: 'json', status: 400, obj: { ok: false, error: 'file 必填（本地图片的绝对路径）' } };
       if (!existsSync(file)) return { kind: 'json', status: 404, obj: { ok: false, error: `图片不存在：${file}` } };
@@ -5306,6 +5326,8 @@ export function apply(ctx: any): void {
       const found = findPetInstance(readAllConfig(configPaths), petId);
       if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
       touchUser();
+      // 【11-18】第 4 级：桥/听.py 让他「说一句」，屏幕想先让路
+      noteCommand('bridge', clipped.slice(0, 20));
       // 【汐儿 · 11-16 晚 m24524】这里**不再**按「在听/在想」让路。
       // 让路本意是挡「外面的声音」，可 听.py 的回话走的正是 /say-loud：
       // 它 emit reply 与这条请求几乎同刻，ear.js 的 idle 消息常晚一拍 →
@@ -5969,6 +5991,8 @@ export function apply(ctx: any): void {
       const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
       const phase = o.phase === 'listen' ? 'listen' : o.phase === 'think' ? 'think' : 'idle';
       setEarPhase(phase);
+      // 【11-18】按 Alt+T 开录 = 4 级手动：屏幕想让路，别在她听你说话时插嘴
+      if (phase === 'listen') noteCommand('hotkey', '听一句');
       // 【11-18】听不清 / 没录到东西：让她在屏上说一句，别只写日志
       const note = typeof o.note === 'string' ? o.note.trim().slice(0, 60) : '';
       if (note !== '') pushHint('status', note, 'event', 2_000);
