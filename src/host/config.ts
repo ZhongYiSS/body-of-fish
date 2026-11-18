@@ -610,6 +610,46 @@ function voiceSectionField(own: unknown, label: string): { voice?: Record<string
   return Object.keys(out).length > 0 ? { voice: out } : {};
 }
 
+/**
+ * 「多说几句」侧的两个段（11-18 待办第 5 条）：
+ * - `context.rollChars`：换卷字数（800–20000），默认值在 session.ts 的 ROLL_CHARS；
+ * - `mouth.queueMax`：嘴边最多排几条（1–10），默认值在 level.ts 的 MOUTH_QUEUE_MAX。
+ * 这里只把关形状与范围，默认值不复制一份。
+ */
+function contextSectionField(own: unknown, label: string): { context?: Record<string, unknown> } {
+  if (own === undefined || own === null) return {};
+  if (typeof own !== 'object' || Array.isArray(own)) {
+    warnOnce(label + ':context', '「' + label + '」的 context 非法，已忽略');
+    return {};
+  }
+  const src = own as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const value = src.rollChars;
+  if (value !== undefined && value !== null) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 800 && value <= 20000) {
+      out.rollChars = Math.round(value);
+    } else warnOnce(label + ':context.rollChars', '「' + label + '」的 context.rollChars 非法，已忽略');
+  }
+  return Object.keys(out).length === 0 ? {} : { context: out };
+}
+
+function mouthSectionField(own: unknown, label: string): { mouth?: Record<string, unknown> } {
+  if (own === undefined || own === null) return {};
+  if (typeof own !== 'object' || Array.isArray(own)) {
+    warnOnce(label + ':mouth', '「' + label + '」的 mouth 非法，已忽略');
+    return {};
+  }
+  const src = own as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const value = src.queueMax;
+  if (value !== undefined && value !== null) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 10) {
+      out.queueMax = Math.round(value);
+    } else warnOnce(label + ':mouth.queueMax', '「' + label + '」的 mouth.queueMax 非法，已忽略');
+  }
+  return Object.keys(out).length === 0 ? {} : { mouth: out };
+}
+
 function mergeEntry(
   base: Record<string, unknown>,
   overlay: Record<string, unknown> | undefined,
@@ -645,6 +685,8 @@ function mergeEntry(
     ...searchSectionField(overlay?.search, label),
     ...voiceSectionField(overlay?.voice, label),
     ...hintSectionField(overlay?.hint, label),
+    ...contextSectionField(overlay?.context, label),
+    ...mouthSectionField(overlay?.mouth, label),
   };
 }
 

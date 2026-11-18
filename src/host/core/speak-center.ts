@@ -110,6 +110,7 @@ export function admitSpeak(
   active: SpeakJob | null,
   pending: readonly SpeakJob[],
   next: SpeakJob,
+  max: number = SPEAK_QUEUE_MAX,
 ): AdmitOutcome {
   if (pending.some((item) => item.key === next.key)) {
     return { accepted: false, queue: [...pending], dropped: [], reason: 'duplicate' };
@@ -140,7 +141,7 @@ export function admitSpeak(
   queue.push(next);
 
   // 超过上限：丢「等级最低、同级里最老」的一条
-  while (queue.length > SPEAK_QUEUE_MAX) {
+  while (queue.length > Math.max(1, max)) {
     let victim = 0;
     for (let i = 1; i < queue.length; i += 1) {
       const rankGap = SPEAK_RANK[queue[i].priority] - SPEAK_RANK[queue[victim].priority];

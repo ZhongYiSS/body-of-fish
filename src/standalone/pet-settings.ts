@@ -600,8 +600,17 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
       // 再没有才由宿主运行期从 AI 设置补全（见 host/index.ts 的 fillCloudBackend）。
       // 显式传空串 = 清掉（清掉后同样回落到 AI 设置那份）。
       const previous = backend.kind === 'remote' ? backend : undefined;
-      const name = model !== undefined ? model : backend.kind === 'session' ? '' : (backend.model ?? '');
-      const nextBaseUrl = baseUrl !== undefined ? baseUrl : (previous?.baseUrl ?? '');
+      // 11-18（文档 9.13）：**空串=没改**，与密钥同口径——切来切去不该把已经填好的地址冲掉；
+      // 真要清空，走单独的「清掉密钥」那种显式动作，别靠提交空框。
+      const typedModel = model !== undefined ? model.trim() : undefined;
+      const name =
+        typedModel !== undefined && typedModel !== ''
+          ? typedModel
+          : backend.kind === 'session'
+            ? ''
+            : (backend.model ?? '');
+      const typedUrl = baseUrl !== undefined ? baseUrl.trim() : undefined;
+      const nextBaseUrl = typedUrl !== undefined && typedUrl !== '' ? typedUrl : (previous?.baseUrl ?? '');
       const nextApiKey =
         clearKey === true ? '' : apiKey !== undefined && apiKey !== '' ? apiKey : (previous?.apiKey ?? '');
       return {

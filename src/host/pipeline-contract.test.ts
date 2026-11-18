@@ -1,0 +1,79 @@
+/**
+ * 结构契约测试（待办第 6 条，文档 9.11）。
+ *
+ * 这一份不测行为，只钉「谁许碰哪片叶子」——因为这类规矩一旦破，表现是「偶尔两个气泡打架」
+ * 或者「她说了两句」，很难从行为测试里定位。改代码时如果故意要破，得连这里一起改，
+ * 那就等于被迫想一遍。
+ */
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+
+const here = import.meta.dirname;
+const indexCode = readFileSync(join(here, 'index.ts'), 'utf8').split('\r\n').join('\n');
+
+/** 取一个箭头函数的函数体：从签名往后找第一个 `=> {`，再配平花括号。 */
+function bodyOf(code: string, signature: string): string {
+  const at = code.indexOf(signature);
+  assert.ok(at >= 0, `没找到 ${signature}`);
+  const arrow = code.indexOf('=> {', at);
+  assert.ok(arrow > 0, `${signature} 不是箭头函数？`);
+  const open = arrow + 3;
+  let depth = 0;
+  for (let i = open; i < code.length; i += 1) {
+    if (code[i] === '{') depth += 1;
+    else if (code[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return code.slice(open, i + 1);
+    }
+  }
+  throw new Error(`${signature} 的函数体没闭合`);
+}
+
+test('主气泡：只有三个函数能碰 pets.<id>.say 这片叶子', () => {
+  const hits = [...indexCode.matchAll(/writePet\([^)]*'say'/gu)].map((hit) => hit[0]);
+  assert.equal(hits.length, 4, `say 叶子只许 4 处写入（收/写/立刻写/收），实际 ${hits.length}`);
+
+  const writer = bodyOf(indexCode, 'const writeSayBubble = (');
+  assert.match(writer, /writePet\(petId, 'say', payload\)/u, 'writeSayBubble 要自己写叶子（chat 那条）');
+  assert.match(writer, /bubble\.say\(/u, 'writeSayBubble 的 companion 那条交给 core 的 bubble.say');
+
+  const nower = bodyOf(indexCode, 'const writeSayNow = (');
+  assert.match(nower, /writePet\(petId, 'say', payload as never\)/u);
+
+  const clearer = bodyOf(indexCode, 'const clearSayBubble = (');
+  assert.match(clearer, /clear: true/u);
+});
+
+test('副气泡：push 的 id 只许这五个，think 只许被 drop', () => {
+  const pushed = [...indexCode.matchAll(/pushHint\('([a-z:]+)'/gu)].map((hit) => hit[1]);
+  assert.ok(pushed.length > 0, '一个 pushHint 都没有？');
+  const allowed = new Set(['ear', 'status', 'say', 'menu', 'watch']);
+  for (const id of pushed) assert.ok(allowed.has(id), `不许 push 这个 id：${id}`);
+  assert.ok(!pushed.includes('think'), 'think 只是历史遗留的 drop 目标，不许 push');
+
+  const dropped = [...indexCode.matchAll(/dropHint\('([a-z:]+)'/gu)].map((hit) => hit[1]);
+  for (const id of dropped) assert.ok(allowed.has(id) || id === 'think', `drop 了一个不认识的 id：${id}`);
+});
+
+test('说话：播放只有一处出口（仲裁中心内部）', () => {
+  const calls = [...indexCode.matchAll(/await playAudio\(/gu)];
+  assert.equal(calls.length, 2, 'playAudio 只许仲裁中心里两处 await（文字 / 音频片段）');
+});
+
+test('pipeline/ 只依赖 types.ts，不回头依赖宿主（类型引用例外）', () => {
+  const dir = join(here, 'pipeline');
+  const files = readdirSync(dir).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+  for (const name of files) {
+    const code = readFileSync(join(dir, name), 'utf8');
+    for (const line of code.split('\n')) {
+      const hit = /from '([^']+)'/u.exec(line);
+      if (hit === null) continue;
+      const spec = hit[1];
+      if (!spec.startsWith('..')) continue;
+      // `import type { … } from '../core/x'` 允许（只借个类型，不借实现）
+      assert.ok(line.trimStart().startsWith('import type'), `${name} 反向依赖了宿主：${line.trim()}`);
+    }
+  }
+});
