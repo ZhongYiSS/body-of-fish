@@ -97,7 +97,7 @@ export function systemPlayerScript(file: string, mime: string, volume = 100, sto
  */
 export function playbackWatchdogMs(expectedMs: number): number {
   const safe = Number.isFinite(expectedMs) && expectedMs > 0 ? expectedMs : 4_000;
-  return Math.min(300_000, Math.max(20_000, Math.round(safe * 1.5) + 8_000));
+  return Math.min(300_000, Math.max(12_000, Math.round(safe * 1.4) + 6_000));
 }
 
 export function systemPlayerCommand(file: string, mime: string, volume = 100, stopFile = ''): PlayerCommand {

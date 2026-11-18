@@ -13,17 +13,17 @@ import assert from 'node:assert/strict';
 import { playbackWatchdogMs, psQuote, stopFlagOf, systemPlayerCommand, systemPlayerScript } from './sound-player.ts';
 
 describe('playbackWatchdogMs', () => {
-  test('按 1.5 倍时长 + 8 秒，最低 20 秒、最高 5 分钟', () => {
-    // 11-18 m27977：旧口径「时长 + 3 秒、最低 6 秒」把估算偏短的长句误杀了，整体放宽
-    assert.equal(playbackWatchdogMs(1000), 20000);
-    assert.equal(playbackWatchdogMs(12000), 26000);
+  test('按 1.4 倍时长 + 6 秒，最低 12 秒、最高 5 分钟', () => {
+    // 11-18 m27977：旧口径「时长 + 3 秒、最低 6 秒」把长句误杀了；23:40 又按哥哥「别太长」收到 12 秒底
+    assert.equal(playbackWatchdogMs(1000), 12000);
+    assert.equal(playbackWatchdogMs(12000), 22800);
     assert.equal(playbackWatchdogMs(600000), 300000);
   });
 
-  test('时长拿不到（0 / NaN / 负数）也给 6 秒兜底，绝不无限等', () => {
-    assert.equal(playbackWatchdogMs(0), 20000);
-    assert.equal(playbackWatchdogMs(Number.NaN), 20000);
-    assert.equal(playbackWatchdogMs(-5), 20000);
+  test('时长拿不到（0 / NaN / 负数）给 40 秒兜底，绝不无限等', () => {
+    assert.equal(playbackWatchdogMs(0), 12000);
+    assert.equal(playbackWatchdogMs(Number.NaN), 12000);
+    assert.equal(playbackWatchdogMs(-5), 12000);
   });
 });
 
