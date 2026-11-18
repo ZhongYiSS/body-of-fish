@@ -77,3 +77,16 @@ test('pipeline/ 只依赖 types.ts，不回头依赖宿主（类型引用例外�
     }
   }
 });
+
+test('每盏任务灯都有 60/90 秒兜底（11-18 自查：加了 thinkScreen 却忘了 TTL）', () => {
+  const lampIds = [...indexCode.matchAll(/pushHint\('([A-Za-z]+)', '[^']*', 'task'/gu)].map((m) => m[1]);
+  assert.ok(lampIds.length >= 3, '没扫到任务灯 id');
+  const from = indexCode.indexOf('const LAMP_TTL_MS');
+  const to = indexCode.indexOf('const lampTimer');
+  assert.ok(from > 0 && to > from, '没找到 LAMP_TTL_MS 表');
+  const table = indexCode.slice(from, to);
+  for (const id of new Set(lampIds)) {
+    if (id === 'status') continue; // 状态提示一律 event 类，靠自己的 ttlMs
+    assert.match(table, new RegExp(`\\b${id}:\\s*\\d`), `灯 ${id} 没在 LAMP_TTL_MS 里，界面可能永久挂着`);
+  }
+});

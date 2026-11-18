@@ -3395,6 +3395,9 @@ export function apply(ctx: any): void {
     listen: 60_000,
     ear: 60_000,
     think: 90_000,
+    // 【11-18 自查】屏幕想那盏灯也得有兜底：`thinkScreen` 只靠 dropHint 撤，
+    // 万一某次调用永远不结束，界面会一直挂着「【在看】」。
+    thinkScreen: 90_000,
     watch: 90_000,
     say: 90_000,
   };
