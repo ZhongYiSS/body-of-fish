@@ -49,7 +49,7 @@ test('主气泡：只有三个函数能碰 pets.<id>.say 这片叶子', () => {
 test('副气泡：push 的 id 只许这五个，think 只许被 drop', () => {
   const pushed = [...indexCode.matchAll(/pushHint\('([a-z:]+)'/gu)].map((hit) => hit[1]);
   assert.ok(pushed.length > 0, '一个 pushHint 都没有？');
-  const allowed = new Set(['ear', 'status', 'say', 'menu', 'watch']);
+  const allowed = new Set(['ear', 'status', 'say', 'menu', 'watch', 'thinkScreen']);
   for (const id of pushed) assert.ok(allowed.has(id), `不许 push 这个 id：${id}`);
   assert.ok(!pushed.includes('think'), 'think 只是历史遗留的 drop 目标，不许 push');
 

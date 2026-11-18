@@ -2521,10 +2521,14 @@ export function apply(ctx: any): void {
    */
   const thinkOnScreen = async <T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const run = mind.begin('screen', 2);
+    // 【11-18】屏幕想单独一盏灯（文档 9.9 的 think:screen）：看一眼 / 陪伴在动脑子时，界面上要能看出来。
+    // 主想仍然是 ear 那盏「【在想】」——两路分开，谁也盖不掉谁。
+    pushHint('thinkScreen', '【在看】', 'task');
     try {
       return await fn(run.signal);
     } finally {
       run.end();
+      dropHint('thinkScreen');
     }
   };
   /**
