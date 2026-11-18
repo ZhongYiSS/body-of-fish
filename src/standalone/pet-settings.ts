@@ -134,6 +134,10 @@ const patchSchema = z
       .strict()
       .optional(),
     voiceVolume: z.number().int().min(0).max(100).optional(),
+  // 11-18（文档 9.13）：换卷字数 / 卡片注入条数 / 嘴边队列长度
+  contextRollChars: z.number().int().min(800).max(20000).optional(),
+  contextCardInject: z.number().int().min(1).max(20).optional(),
+  mouthQueueMax: z.number().int().min(1).max(10).optional(),
     // 【汐儿 · 11-16 m21833】提示气泡：位置偏移 + 字号
     // 【汐儿 · 11-16 m22720】不要 .int()：拖气泡预览算出来的是小数（如 12.4），
     // 一个 0.4 像素的小数会把整份设置判成无效。取整由 applyPatch 做。
@@ -373,6 +377,9 @@ export function viewOf(config: unknown): Record<string, unknown> {
     })(),
     voiceRefAudio: speakOf(modelSection.tts).refAudioPath ?? '',
     voiceVolume: asInt(asDict(root.voice)?.volume, 100, 0, 100),
+    contextRollChars: asInt(asDict(root.context)?.rollChars, 5000, 800, 20000),
+    contextCardInject: asInt(asDict(root.context)?.cardInject, 5, 1, 20),
+    mouthQueueMax: asInt(asDict(root.mouth)?.queueMax, 3, 1, 10),
     // 【11-17】嗓子四块：当前用哪块 + 四块各自的字段（切页签时页面不用再问服务器）
     voicePick: pickOf(root, modelSection.tts),
     voicePresets: (() => {
@@ -673,6 +680,23 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     }
     if (patch.voiceGapMs !== undefined) merged.gapMs = Math.min(5000, Math.max(0, Math.round(patch.voiceGapMs)));
     next.voice = merged;
+  }
+  // 换卷字数 / 卡片注入 / 嘴边队列（11-18，文档 9.13）
+  if (patch.contextRollChars !== undefined || patch.contextCardInject !== undefined) {
+    const merged = { ...(asDict(next.context) ?? {}) };
+    if (patch.contextRollChars !== undefined) {
+      merged.rollChars = Math.min(20000, Math.max(800, Math.round(patch.contextRollChars)));
+    }
+    if (patch.contextCardInject !== undefined) {
+      merged.cardInject = Math.min(20, Math.max(1, Math.round(patch.contextCardInject)));
+    }
+    next.context = merged;
+  }
+  if (patch.mouthQueueMax !== undefined) {
+    next.mouth = {
+      ...(asDict(next.mouth) ?? {}),
+      queueMax: Math.min(10, Math.max(1, Math.round(patch.mouthQueueMax))),
+    };
   }
   // 提示气泡的位置与字号（单独一段 hint，m21833）
   if (patch.hintX !== undefined || patch.hintY !== undefined || patch.hintSize !== undefined) {
