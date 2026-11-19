@@ -6782,8 +6782,11 @@ export function apply(ctx: any): void {
           const onClose = (): void => abort.abort();
           res.on('close', onClose);
           try {
-            // `/v1/events`：SSE 事件流（每 1 秒推一次变化的 state，15 秒一个心跳注释行）
-            if ((req.url ?? '').split('?')[0] === '/v1/events') {
+            // SSE 事件流（每 1 秒推一次变化的 state，15 秒一个心跳注释行）。
+            // 【11-19】桌面壳也改吃这条：`/dsh-pet-7340/events` 与 `/state` 暴露面完全一样
+            // （都是公开读），所以不用令牌；`/v1/events` 仍是要令牌的对外门面。
+            const ssePath = (req.url ?? '').split('?')[0];
+            if (ssePath === '/v1/events' || ssePath === `${ROUTE_PREFIX}/events`) {
               res.writeHead(200, {
                 'content-type': 'text/event-stream; charset=utf-8',
                 'cache-control': 'no-store',
