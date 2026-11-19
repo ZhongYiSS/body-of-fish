@@ -59,6 +59,7 @@ export const DEFAULT_WATCH_PROMPT = [
   '【你在干的事】你坐在哥哥旁边，一边看他屏幕一边随口搭话。不是解说员，不是助手，也不报幕。',
   '【你看到的】{{picture}}',
   '【窗口】{{window}}',
+  '【他这会儿】{{context}}',
   '【这段的剧情】{{bili}}',
   '（这是背景资料，不是台词：别说还没看到的部分，也别照着念；跟画面对不上就以画面为准。）',
   '【他现在这一局】以画面为准，档案只是参考：',
@@ -201,6 +202,10 @@ export interface WatchPromptInput {
   wiki?: string;
   /** 这轮拿到的整片剧情梗概（B站才有；空 = 没拿到） */
   bili?: string;
+  /** 【汐儿 · 11-19 m30770】他这会儿的状态：窗口时间线 / 离开多久 / 窗口形状 */
+  context?: string;
+  /** 这张是「过去几张拼的宫格」而不是单帧（哥哥 m30766 定的 3×2） */
+  grid?: boolean;
   /** 这一档节奏的重要性门槛 */
   impNeed: number;
   /** 自定义提示词模板（空 = 用内置那一套） */
@@ -228,9 +233,11 @@ function idleLine(idleMs: number): string {
  */
 export function buildWatchPrompt(input: WatchPromptInput): string {
   const { scene } = input;
-  const picture = input.cropped === true
-    ? '一张截图：只截了他正在用的那个窗口（不是整个屏幕），就是刚刚那一刻。'
-    : '一张整屏截图：就是刚刚那一刻。';
+  const picture = input.grid === true
+    ? '一张拼图：过去这几分钟里的 6 张截图拼成 3×2，从左到右、从上到下按时间先后，每格左上角是拍摄时间。看的是「这段时间发生了什么」。'
+    : input.cropped === true
+      ? '一张截图：只截了他正在用的那个窗口（不是整个屏幕），就是刚刚那一刻。'
+      : '一张整屏截图：就是刚刚那一刻。';
   const recent = input.notes.slice(-6).map((n) => `- ${hhmm(n.at)} ${n.note}（重要 ${n.imp}）`).join('\n');
   const events = scene.events.length > 0 ? scene.events.map((e) => `- ${e}`).join('\n') : '- （还没记下什么）';
   const said = input.lastSaid === ''
@@ -239,11 +246,14 @@ export function buildWatchPrompt(input: WatchPromptInput): string {
   const template = input.template !== undefined && input.template.trim() !== ''
     ? input.template
     : DEFAULT_WATCH_PROMPT;
-  return renderTemplate(template, {
+  const built = renderTemplate(template, {
     persona: input.persona,
     // 【汐儿 · 11-17 m26171】说话规矩与聊天共用一份，不再各处自己写
     style: STYLE_RULES,
     picture,
+    context: input.context !== undefined && input.context.trim() !== ''
+      ? input.context.trim()
+      : '（没什么可补充的，就看画面）',
     window: input.window !== undefined && input.window.trim() !== ''
       ? `${input.window.trim()}（从窗口标题读到的，不一定准；和画面打架就以画面为准）`
       : '（不知道，按画面判断）',
@@ -260,6 +270,11 @@ export function buildWatchPrompt(input: WatchPromptInput): string {
     idle: idleLine(input.idleMs),
     impNeed: String(input.impNeed),
   });
+  // 自定义模板里没写 {{context}} 的，补一行在开头附近（不然这段上下文就白拿了）
+  if (!template.includes('{{context}}') && input.context !== undefined && input.context.trim() !== '') {
+    return `【他这会儿】${input.context.trim()}\n${built}`;
+  }
+  return built;
 }
 
 /** 把一条候选话题并进池子：同 key 的合并（保留最新的说法），满了丢最旧最不重要的 */

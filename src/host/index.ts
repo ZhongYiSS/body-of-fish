@@ -224,6 +224,8 @@ import {
   type TalkTopic,
 } from './game-talk';
 import { listWindows, readForeground, type ForegroundInfo } from './idle';
+import { composeGrid, GRID_FRAMES, removeQuietly } from './grid';
+import { contextLine, pushTimeline, type TimelineEntry } from './screen-context';
 import { normalizeWatchMode, pageName, pickWindow, targetLine, type WatchMode, type WindowInfo } from './screen-target';
 import { searchWeb, wikiLine } from './web-search';
 import { createSubtitleBook } from './bili-subtitle';
@@ -1830,6 +1832,53 @@ export function apply(ctx: any): void {
    *  写失败只丢记录，绝不影响看护本身。 */
   const watchLogDir = join(userRoot, 'logs', '陪伴');
   const watchSheetDir = join(watchLogDir, 'sheets');
+  /* 【汐儿 · 11-19 m30766/m30770】陪伴攒宫格：环形缓冲留最近 6 帧（每张 ~150KB），
+   * 攒够 3 张、且离上次拼图超过 20 秒才拼一张 3×2 —— 拼一次 ~0.4 秒，别每张都拼。
+   * 手动「看一眼」走 lookOnce，不走这里，保持单张（哥哥定的）。 */
+  const gridDir = join(watchSheetDir, 'grid');
+  const gridRing: { at: number; png: Buffer }[] = [];
+  let gridLastAt = 0;
+  let watchTimeline: TimelineEntry[] = [];
+  const rememberGridFrame = (png: Buffer, at: number): void => {
+    gridRing.push({ at, png });
+    while (gridRing.length > GRID_FRAMES) gridRing.shift();
+  };
+  const maybeComposeGrid = async (): Promise<{ png: Buffer; frames: number; ms: number } | null> => {
+    const now = Date.now();
+    if (gridRing.length < 3 || now - gridLastAt < 20_000) return null;
+    const bin = resolvedFfmpeg();
+    if (bin === undefined) return null;
+    const picked = gridRing.slice(-GRID_FRAMES);
+    const files: string[] = [];
+    try {
+      await mkdir(gridDir, { recursive: true });
+      for (let i = 0; i < picked.length; i += 1) {
+        const frame = picked[i] as { at: number; png: Buffer };
+        const file = join(gridDir, `f${i}-${frame.at}.png`);
+        await writeFile(file, frame.png);
+        files.push(file);
+      }
+      const out = join(gridDir, `grid-${now}.png`);
+      const result = await composeGrid({
+        frames: files.map((file, i) => ({ file, at: (picked[i] as { at: number }).at })),
+        out,
+        ffmpegPath: bin,
+      });
+      if (!result.ok) {
+        debugTrace('[watch] 拼宫格失败：' + String(result.message ?? ''));
+        return null;
+      }
+      const png = await readFile(result.out);
+      gridLastAt = now;
+      return { png, frames: result.frames, ms: result.ms };
+    } catch (error) {
+      debugTrace('[watch] 拼宫格出错：' + (error instanceof Error ? error.message : String(error)));
+      return null;
+    } finally {
+      removeQuietly(files);
+      removeQuietly([join(gridDir, `grid-${now}.png`)]);
+    }
+  };
   const appendWatchLog = (entry: Record<string, unknown>): void => {
     void (async () => {
       try {
@@ -1907,7 +1956,18 @@ export function apply(ctx: any): void {
       dropHint('watch');
       return;
     }
+    // 【汐儿 · 11-19 m30770】他这会儿：①窗口时间线（名字变了才记）②离开多久 ③窗口形状+屏幕尺寸
+    if (title !== '') watchTimeline = pushTimeline(watchTimeline, { at: t0, label: title });
+    const screenCtx = contextLine({
+      timeline: watchTimeline,
+      idleMs: fg.idleMs,
+      rect: targetWin?.rect ?? fg.rect,
+      screen: fg.screen,
+      now: t0,
+    });
     let spoke = '';
+    let gridFrames = 0;
+    let gridMs = 0;
     let gateBusy = false;
     /**
      * 说一句。三道闸都在这：45 秒间隔 / 他停手了（重要性 3 例外）/ 接入接管。
@@ -1959,6 +2019,12 @@ export function apply(ctx: any): void {
       const found = findPetInstance(readAllConfig(configPaths), 'main');
       const persona = found ? petSystemPrompt(found) : '';
       const tpl = watchTemplates();
+      // 【汐儿 · 11-19 m30766】攒够就拼一张 3×2 送识图，比单帧更能看出「刚才在干嘛」
+      rememberGridFrame(png, t0);
+      const grid = await maybeComposeGrid();
+      gridFrames = grid === null ? 0 : grid.frames;
+      gridMs = grid === null ? 0 : grid.ms;
+      const lookImage = grid === null ? png : grid.png;
       // 【汐儿 · 11-16 m21304】一套提示词；「查不查」交给模型自己判断（它输出 [[web_search: 词]]）
       const prompt = buildWatchPrompt({
         scene: watchScene,
@@ -1969,6 +2035,8 @@ export function apply(ctx: any): void {
         persona,
         cropped: meta.cropped,
         window: winLine,
+        context: screenCtx,
+        ...(grid === null ? {} : { grid: true }),
         ...(story !== null ? { bili: story.summary } : {}),
         impNeed: watchImpNeed(),
         template: tpl.prompt,
@@ -2007,7 +2075,7 @@ export function apply(ctx: any): void {
         }
       };
       // 只此一次调用：要说的话、关键点、重要性、现况一起回来
-      const seen = await servicesProvider('main').eyes.look({ image: png, prompt, onDelta });
+      const seen = await servicesProvider('main').eyes.look({ image: lookImage, prompt, onDelta });
       const noteMs = Date.now() - t0;
       const reply = parseWatchReply(String(seen.text ?? ''));
       const idleMs = fg.idleMs;
@@ -2060,6 +2128,7 @@ export function apply(ctx: any): void {
         kind: meta.kind,
         score: Math.round(meta.score),
         sheet: sheetName,
+        grid: gridFrames === 0 ? null : { frames: gridFrames, ms: gridMs },
         note: noteText,
         imp: reply.imp,
         noteMs,
