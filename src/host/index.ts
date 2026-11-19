@@ -246,7 +246,17 @@ import {
 import { applyVoicePick, nextVoicePick, pickOf, voicePickWord } from './core/voice-presets';
 import { STYLE_RULES } from './pipeline/style';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
-import { describeEvent, makeEvent } from './pipeline/sense';
+import { createRegistry } from './pipeline/registry';
+import { EAR_SOURCE, earEvent } from './sources/ear';
+import { MANUAL_SOURCE, manualEvent } from './sources/manual';
+import { VISION_SOURCE, visionEvent } from './sources/vision';
+import { CHAT_MIND } from './minds/chat';
+import { SCREEN_MIND } from './minds/screen';
+import { MOUTH_SINK } from './sinks/mouth';
+import { BUBBLE_SINK } from './sinks/bubble';
+import { HINT_SINK } from './sinks/hint';
+import { ANIM_SINK } from './sinks/anim';
+import { HANDOFF_SINK } from './sinks/handoff';
 import { createMind } from './pipeline/mind';
 import { CARD_INJECT, makeCard, normalizeCardText, parseRemember, pickCards, splitOverflow, touchCards } from './pipeline/cards';
 import type { Card } from './pipeline/cards';
@@ -1437,13 +1447,8 @@ export function apply(ctx: any): void {
         },
         bubble: async (text, opts) => {
           // 【汐儿 · 11-17 第 2 批】陪伴是「看到」触发：产一条 seen（2 级），等级自带。
-          const seen = makeEvent({
-            kind: 'seen',
-            source: 'watch',
-            text,
-            ...(opts?.image === undefined ? {} : { imageName: opts.image }),
-          });
-          noteSense(describeEvent(seen));
+          // 【11-19】改走接线表：`sources/vision` 产事件，`registry.emitSense` 记账。
+          registry.emitSense(visionEvent({ text, ...(opts?.image === undefined ? {} : { imageName: opts.image }) }));
           // 【汐儿 · 11-16】不再「先冒泡再说」：记下这句话，等音频真的开始由 runSpeakClip 写，
           // 气泡和声音同一个起点。合成慢就 400 毫秒后先冒一行占位，真出声时被正式气泡盖掉。
           if (!companionSpeaks) {
@@ -2513,6 +2518,27 @@ export function apply(ctx: any): void {
     }
   };
   /**
+   * 接线表（11-19 薄版注册表）：输入 / 想 / 输出三张表在这里登记一次。
+   *
+   * 以后加一条输入，只要写进 `sources/`、在这里多一行；加一种输出同理写 `sinks/`。
+   * `emitSense` 只做「记账 + 扇出」，谁去想仍由上面的流程决定（接管调用顺序是后面的活）。
+   */
+  const registry = createRegistry({
+    log: (line) => {
+      noteSense(line);
+    },
+  });
+  registry.registerSource(EAR_SOURCE);
+  registry.registerSource(MANUAL_SOURCE);
+  registry.registerSource(VISION_SOURCE);
+  registry.registerMind(CHAT_MIND);
+  registry.registerMind(SCREEN_MIND);
+  registry.registerSink(MOUTH_SINK);
+  registry.registerSink(BUBBLE_SINK);
+  registry.registerSink(HINT_SINK);
+  registry.registerSink(ANIM_SINK);
+  registry.registerSink(HANDOFF_SINK);
+  /**
    * 嘴的账本（【汐儿 · 11-17】9.16 ⑦ 定过、今天补上）：每次说话一行，`start / finish / drop / interrupt`。
    *
    * 为什么单开：`bubble.log` 记的是「字出没出」、`voice-play.log` 记的是「声放没放」，
@@ -2558,8 +2584,7 @@ export function apply(ctx: any): void {
    * 他点菜单不代表不想听完她正在回的那句话）。
    */
   const noteCommand = (source: 'menu' | 'hotkey' | 'bridge', text: string): void => {
-    const command = makeEvent({ kind: 'command', source, text });
-    noteSense(describeEvent(command));
+    registry.emitSense(manualEvent(source, text));
     const stopped = mind.cancel('screen', `manual-${source}`);
     if (stopped > 0) noteTo('mind', `preempt screen=${stopped} by=${source}`);
   };
@@ -4631,8 +4656,8 @@ export function apply(ctx: any): void {
     withMemoryLock(async () => {
       touchUser();
       // 【汐儿 · 11-17 第 2 批】等级由「听」这里定好交出去，想和嘴都不许改（哥哥批注三）。
-      const heard = makeEvent({ kind: 'heard', source: 'ear', text });
-      noteSense(describeEvent(heard));
+      const heard = earEvent(text);
+      registry.emitSense(heard);
       // 【汐儿 · 11-17 第 4 批】「记住：…」收进长期卡片；听到的话进这一卷
       const remember = parseRemember(text);
       if (remember !== undefined) {
@@ -6717,6 +6742,12 @@ export function apply(ctx: any): void {
     method: string,
     body?: string,
   ): Promise<RouteResult | undefined> => {
+    // describe：接线表自述（有哪些输入 / 想 / 输出），给排查与外部工具看
+    if (rest === 'describe') {
+      return method === 'GET'
+        ? { kind: 'json', status: 200, obj: { ok: true, data: registry.describe() } }
+        : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
+    }
     if (rest === 'state') return method === 'GET' ? v1Forward('state', 'GET') : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
     if (rest === 'config') return method === 'GET' || method === 'POST' ? v1Forward('config', method, body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
     if (rest === 'say') return method === 'POST' ? v1Forward('say', 'POST', body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
