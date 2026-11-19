@@ -20,6 +20,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 
 import { cropFrame } from './screen-crop';
+import { capturePng, STILL_WIDTH } from './capture';
 import { ddaInput, ddaVf, fitInside } from './capture-source';
 
 /** 采集尺寸：宽高都是 42 的倍数（DeepSeek 的视觉 patch 是 42px 一格，对齐了不浪费 token） */
@@ -513,44 +514,13 @@ export function boxDownsample(
 }
 
 /**
- * 临时抓一张「最近那一帧」的整屏 PNG（1280×800）—— 回看细节用（哥哥 m18222）。
- * 她看六宫格看出有事、又看不清具体名字/数字时，拿这张单张大图再问一次。
+ * 临时抓一张「最近那一帧」的整屏 PNG（宽度 1536，高按比例）—— 回看细节用（哥哥 m18222）。
+ * 她看出屏幕上有事、又看不清具体名字/数字时，拿这张单张大图再问一次。
+ *
+ * 【11-19 截屏收口】进程收在 `capture.ts`：超时、收字节、杀进程只有一份实现。
  */
 export function grabStillPng(ffmpegPath?: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const bin = ffmpegPath || 'ffmpeg';
-    const ff = spawn(bin, [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(), '-frames:v', '1',
-      '-vf', ddaVf(`scale=${CAPTURE_W}:${CAPTURE_H},format=rgb24`),
-      '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
-    ], { windowsHide: true });
-    const chunks: Buffer[] = [];
-    let err = '';
-    let done = false;
-    /** 收尾只走一次：超时掐死之后 close 还会再来一遍，别重复 settle */
-    const settle = (fn: () => void): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      fn();
-    };
-    const timer = setTimeout(() => {
-      settle(() => {
-        try { ff.kill(); } catch { /* 已经退了 */ }
-        reject(new Error('抓图超时'));
-      });
-    }, FFMPEG_TIMEOUT_MS);
-    ff.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    ff.stderr.on('data', (chunk: Buffer) => { err += String(chunk); });
-    ff.on('error', (error) => settle(() => reject(error)));
-    ff.on('close', (code) => {
-      settle(() => {
-        if (code === 0 && chunks.length > 0) resolve(Buffer.concat(chunks));
-        else reject(new Error(err.trim() || `抓图退出 ${code}`));
-      });
-    });
-  });
+  return capturePng({ ...(ffmpegPath === undefined ? {} : { ffmpegPath }), width: STILL_WIDTH });
 }
 
 // ---------------------------------------------------------------- 引擎

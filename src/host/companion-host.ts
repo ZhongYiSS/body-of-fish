@@ -12,38 +12,11 @@
  * 为什么截两次：指纹要的是**同一时刻**的小图（省内存、算得快），识图要的是能看清的整图。
  * 一次 ffmpeg 只能出一样，所以并发跑两个进程；只有陪伴开着的时候才会跑（默认关）。
  */
-import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { captureGray, capturePngFile } from './capture';
 import { THUMB_BYTES } from './companion';
-import { ddaInput, ddaVf } from './capture-source';
-
-/** 跑一个命令，收下 stdout（stderr 只留最后一行用于报错）。 */
-function run(command: string, args: string[], timeoutMs = 10_000): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true });
-    const out: Buffer[] = [];
-    let err = '';
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`命令超时：${command}`));
-    }, timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => {
-      err = String(chunk).slice(-500);
-    });
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(Buffer.concat(out));
-      else reject(new Error(`${command} 退出码 ${code}：${err.trim()}`));
-    });
-  });
-}
 
 export interface ScreenCapture {
   /** 64×36 灰度 rawvideo（2304 字节），给 companion 算指纹 */
@@ -80,18 +53,10 @@ export function createScreenCapture(options: ScreenCaptureOptions): ScreenCaptur
       seq += 1;
       const png = join(dir, `shot-${seq % 4}.png`);
       const raw = join(dir, `thumb-${seq % 4}.raw`);
-      // 两个进程并发：一个出能看的整图，一个出算指纹的小图
+      // 两个进程并发：一个出能看的整图，一个出算指纹的小图（都走 capture.ts，超时一致）
       await Promise.all([
-        run(ffmpeg, [
-          '-hide_banner', '-loglevel', 'error',
-          ...ddaInput(),
-          '-frames:v', '1', '-vf', ddaVf(`scale=${width}:-1`), '-y', png,
-        ]),
-        run(ffmpeg, [
-          '-hide_banner', '-loglevel', 'error',
-          ...ddaInput(),
-          '-frames:v', '1', '-vf', ddaVf('scale=64:36,format=gray'), '-f', 'rawvideo', '-y', raw,
-        ]),
+        capturePngFile({ ffmpegPath: ffmpeg, file: png, width }),
+        captureGray({ ffmpegPath: ffmpeg, file: raw }),
       ]);
       shot = png;
       const bytes = readFileSync(raw);
