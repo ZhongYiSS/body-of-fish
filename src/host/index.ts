@@ -197,6 +197,7 @@ import { createPetCoreRuntime, type SayOutcome } from './core/create-pet-core';
 import { createChatter } from './chatter';
 import { createCompanion, DEFAULT_INTERVAL_MS, type CompanionHandle } from './companion';
 import { createScreenCapture } from './companion-host';
+import { resolvedFfmpeg } from './capture';
 import {
   createWatchMode,
   normalizeTuning,
@@ -1264,12 +1265,25 @@ export function apply(ctx: any): void {
   // 新版：截屏 → companion.ts 编排 → 气泡/识图/出声全走 services（一份语义两条入口）。
   // 截两次屏是**故意的**：小图算指纹（2304 字节，快且省内存），整图给识图看（能看清字）。
   const screenCapture = createScreenCapture({
-    ffmpegPath: existsSync('D:\\AI\\GPT-SoVITS\\ffmpeg.exe') ? 'D:\\AI\\GPT-SoVITS\\ffmpeg.exe' : undefined,
+    ffmpegPath: resolvedFfmpeg(),
     dir: join(userRoot, 'companion-shots'),
   });
   let companion: CompanionHandle | null = null;
   /** 陪伴当前实际用的间隔（菜单要据此打 ✓）；跑着时才有意义 */
   let companionIntervalMs = 0;
+  /**
+   * 【汐儿 · 11-19 m30590】配置里那只宠物的陪伴间隔（毫秒）。
+   *
+   * 为什么要有它：`companionIntervalMs` 只在 `startCompanion()` 里赋值、停下就清 0，
+   * 于是「没启动过」时菜单标题只写「看一眼 · 关」，看不到它配的是 20 秒还是 5 分钟
+   * （11-09 m16273 哥哥要求过「关着也要能看见」）。这里是只读兜底，不参与调度。
+   */
+  const configuredCompanionMs = (): number => {
+    const conf = findPetInstance(readAllConfig(configPaths), 'main')?.conf as Record<string, unknown> | undefined;
+    const section = conf?.companion;
+    const n = Number((section as Record<string, unknown> | undefined)?.intervalMs);
+    return Number.isFinite(n) && n > 0 ? n : DEFAULT_INTERVAL_MS;
+  };
   /**
    * 开陪伴。`overrideIntervalMs` 来自右键菜单选的档位——**只对本次生效**，不写配置：
    * 菜单是"临时调一下"的手感，改长期偏好该去设置页；把菜单点击写进配置文件会让
@@ -1558,12 +1572,10 @@ export function apply(ctx: any): void {
   // **故意不往 DSH 会话里贴图**：一张 798×462 拼图约 173KB base64，
   // 攒到 DSH 的 20MiB 上限就会把历史里的老图永久换成路径占位，
   // 前缀缓存从那一张往后全废（社区实测每省略一张后面十几万 token 重算）。
-  const watchFfmpeg = (): string | undefined => {
-    const fromEnv = process.env.DSH_PET_FFMPEG;
-    if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim();
-    const bundled = 'D:\\AI\\GPT-SoVITS\\ffmpeg.exe';
-    return existsSync(bundled) ? bundled : undefined;
-  };
+  // 【汐儿 · 11-19 m30590】以前这里写死 `D:\AI\GPT-SoVITS\ffmpeg.exe`，那份**没有 ddagrab**，
+  // 陪伴抓屏连着三次 `No such filter: 'ddagrab'` 后自动停（哥哥：打开陪伴过一会儿它自己关了）。
+  // 现在交给 `capture.ts` 的 `resolvedFfmpeg()`：按候选顺序挑第一份真带 ddagrab 的。
+  const watchFfmpeg = (): string | undefined => resolvedFfmpeg();
   // —— v2（本鱼 · 11-09 晚）：**出图 ≠ 说话** ——
   // 哥哥的原话：「画面并不是一变化一看完图他就开始发言，而是需要等一个契机」。
   // 所以拆成两步：
@@ -3843,7 +3855,7 @@ export function apply(ctx: any): void {
           ok: true,
           message: petStatusText({
             companionRunning: companion !== null && companion.status().running,
-            companionIntervalMs,
+            companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
             lyricRunning: lyricAgent !== null,
             vision: word(mc.vision),
             voice: word(mc.tts),
@@ -4106,7 +4118,7 @@ export function apply(ctx: any): void {
     const whisperPet = (whisperFound?.pet ?? {}) as Record<string, unknown>;
     const labels = petMenuLabels({
       companionRunning: running,
-      companionIntervalMs,
+      companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
       lyricRunning: lyricAgent !== null,
       // 状态那一层的「嗓子 / 眼睛」要显示当前后端（关/本地/云），读的是同一条 model 配置
       vision: backendWordOf(parseModelConfig(whisperConf.model).vision),

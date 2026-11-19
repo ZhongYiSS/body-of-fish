@@ -447,7 +447,7 @@ export function petMenuFeedback(
     case 'companion-start':
       return `看一眼开了：每 ${Math.round(action.intervalMs / 1000)} 秒看一次`;
     case 'companion-custom':
-      return '自定义窗口打开了：填分钟数点保存';
+      return '自定义窗口打开了：填秒数点保存';
     case 'companion-stop':
       return '看一眼停了';
     // 开关类：宿主会把「切换成了什么」放进 message（例：嗓子切换为本地）

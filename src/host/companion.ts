@@ -24,7 +24,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { captureGrayBytes } from './capture';
+import { captureGrayBytes, resolvedFfmpeg } from './capture';
 import { ddaInput, ddaVf } from './capture-source';
 
 /** 缩略图宽度：64 格。旧版一直用这个尺寸，指纹就是 64×36 的灰度字节。 */
@@ -151,7 +151,7 @@ export interface CompanionHandle {
  */
 export function defaultCapture(): Promise<Uint8Array> {
   // 【11-19 截屏收口】抓屏只剩 `capture.ts` 一份实现：这里只管挑 ffmpeg 和校验长度。
-  const ffmpegPath = process.env.DSH_PET_FFMPEG?.trim() || 'D:\\AI\\GPT-SoVITS\\ffmpeg.exe';
+  const ffmpegPath = resolvedFfmpeg();
   return captureGrayBytes({ ffmpegPath }).then((out) => {
     if (out.length < THUMB_BYTES) {
       throw new Error('ffmpeg 只给了 ' + out.length + ' 字节，不够一帧 64×36 灰度');

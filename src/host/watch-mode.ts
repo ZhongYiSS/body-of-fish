@@ -22,6 +22,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { cropFrame } from './screen-crop';
 import { capturePng, STILL_WIDTH } from './capture';
 import { ddaInput, ddaVf, fitInside } from './capture-source';
+import { hasDdagrab, resolvedFfmpeg } from './capture';
 
 /** 采集尺寸：宽高都是 42 的倍数（DeepSeek 的视觉 patch 是 42px 一格，对齐了不浪费 token） */
 // 【11-09 晚 m16589】哥哥：「截的图只有屏幕左上四分之一」「分辨率太低」。
@@ -626,14 +627,15 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
   }
 
   /** gdigrab 的抓取参数：永远整屏（见文件头 11-10 的说明，跟窗口那条路整条删了）。 */
-  function captureArgs(): string[] {
+  function captureArgs(bin: string): string[] {
+    const dda = hasDdagrab(bin);
     return [
       '-hide_banner',
       '-loglevel',
       'error',
-      ...ddaInput(CAPTURE_FPS),
+      ...ddaInput(CAPTURE_FPS, dda),
       '-vf',
-      ddaVf(`scale=${CAPTURE_W}:${CAPTURE_H},fps=${CAPTURE_FPS}`),
+      ddaVf(`scale=${CAPTURE_W}:${CAPTURE_H},fps=${CAPTURE_FPS}`, dda),
       '-pix_fmt',
       'rgb24',
       '-f',
@@ -644,7 +646,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
 
   /** 起 ffmpeg（start 与「窗口换了」共用）。返回 false 表示起不来。 */
   function spawnCapture(): boolean {
-    const bin = options.ffmpegPath || 'ffmpeg';
+    const bin = options.ffmpegPath || resolvedFfmpeg();
     const mine = generation;
     // 【汐儿 · 11-16 m24046】自动截图横纹 / 缺块的真凶：抓屏进程重启时没清残留的半帧。
     // 旧流死在半帧上，新流的字节从这个偏移接着拼，**之后每一帧都错位**——
@@ -652,7 +654,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
     pending = [];
     pendingLen = 0;
     try {
-      child = spawn(bin, captureArgs(), { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(bin, captureArgs(bin), { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (error) {
       log(`[watch] ffmpeg 起不来：${error instanceof Error ? error.message : String(error)}`);
       return false;
@@ -885,7 +887,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
   /** 原始帧 → PNG 字节（交给识图；ffmpeg 编码只要几十毫秒） */
   function encodePng(raw: Buffer, width: number, height: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-      const bin = options.ffmpegPath || 'ffmpeg';
+      const bin = options.ffmpegPath || resolvedFfmpeg();
       const ff = spawn(bin, [
         '-hide_banner', '-loglevel', 'error',
         '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`,
