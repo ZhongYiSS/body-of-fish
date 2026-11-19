@@ -1737,7 +1737,7 @@ export function apply(ctx: any): void {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      appendFileSync(join(dir, 'chat-search.log'), `${new Date().toISOString()} ${line}\n`);
+      noteLog('mind.log', 'search', line);
     } catch {
       /* 日志写不进去不能影响回话 */
     }
@@ -2381,7 +2381,7 @@ export function apply(ctx: any): void {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      appendFileSync(join(dir, 'say-loud.log'), `${new Date().toISOString()} ${line}\n`);
+      noteLog('mouth.log', 'say-loud', line);
     } catch {
       /* 日志写不进去不能影响出声 */
     }
@@ -2478,13 +2478,13 @@ export function apply(ctx: any): void {
     activePlay = null;
   };
   /** 播放留痕：ffplay 的退出码与 stderr 以前被 stdio:'ignore' 吞掉，
-   *  「有气泡没声音」在外面看不出任何痕迹。失败（或秒退）时写一行到 logs\voice-play.log。
+   *  「有气泡没声音」在外面看不出任何痕迹。失败（或秒退）时写一行到 logs\mouth.log（tag=play）。
    *  【汐儿 · 11-10 m17532】哥哥同意加，只为定位，不改行为。 */
   const noteVoiceIssue = (line: string): void => {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      void appendFile(join(dir, 'voice-play.log'), `${new Date().toISOString()} ${line}\n`).catch(() => {});
+      noteLog('mouth.log', 'play', line);
     } catch {
       /* 记不了日志不能影响出声 */
     }
@@ -2499,11 +2499,30 @@ export function apply(ctx: any): void {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      void appendFile(join(dir, 'bubble.log'), `${new Date().toISOString()} ${line}\n`).catch(() => {});
+      noteLog('mouth.log', 'bubble', line);
     } catch {
       /* 记不了日志不能影响冒泡 */
     }
   };
+  /**
+   * 账本只留三本（哥哥 11-19 同意合并）：`mouth.log` 嘴 / `sense.log` 耳眼 / `mind.log` 想。
+   *
+   * 为什么并：原来 8 本（speak / voice-play / bubble / say-loud / chat-search / summarize / sense / mind），
+   * 查一次「怎么没声音」要开四五个文件对时间，还常常对不上（时间戳只到毫秒、文件名各写各的）。
+   * 现在按「嘴 / 耳眼 / 想」三路分，每行带 `[tag]` 分清来源，一个 `rg` 就能顺着一条时间线看完。
+   *
+   * 什么时候别用：陪伴的逐张笔记仍走 `logs/陪伴/<日期>.jsonl`（那是数据不是日志，要能被程序读回来）。
+   */
+  const noteLog = (file: 'mouth.log' | 'sense.log' | 'mind.log', tag: string, line: string): void => {
+    try {
+      const dir = join(userRoot, 'logs');
+      mkdirSync(dir, { recursive: true });
+      void appendFile(join(dir, file), `${new Date().toISOString()} [${tag}] ${line}\n`).catch(() => {});
+    } catch {
+      /* 记不了日志不能影响正事 */
+    }
+  };
+
   /**
    * 「听和看」的账本（【汐儿 · 11-17】第 2 批）：每条事件进来时记一行，
    * 出问题时能一眼看出「谁产的、几级、走的哪条路」。等级由事件自带，想和嘴不许改。
@@ -2512,7 +2531,7 @@ export function apply(ctx: any): void {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      void appendFile(join(dir, 'sense.log'), `${new Date().toISOString()} ${line}\n`).catch(() => {});
+      noteLog('sense.log', 'sense', line);
     } catch {
       /* 记不了日志不能影响说话 */
     }
@@ -2541,7 +2560,7 @@ export function apply(ctx: any): void {
   /**
    * 嘴的账本（【汐儿 · 11-17】9.16 ⑦ 定过、今天补上）：每次说话一行，`start / finish / drop / interrupt`。
    *
-   * 为什么单开：`bubble.log` 记的是「字出没出」、`voice-play.log` 记的是「声放没放」，
+   * 为什么单开：`mouth.log` 里 `[bubble]` 记的是「字出没出」、`[play]` 记的是「声放没放」，
    * 但「这句话是根本没进嘴、还是进了被顶掉、还是说了被掐」只有嘴自己知道。
    * 查「她怎么不说话」时先看这份，再顺着 key 去另外两份对时间。
    */
@@ -2549,25 +2568,20 @@ export function apply(ctx: any): void {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
-      void appendFile(join(dir, 'speak.log'), `${new Date().toISOString()} ${line}\n`).catch(() => {});
+      noteLog('mouth.log', 'speak', line);
     } catch {
       /* 记不了日志不能影响说话 */
     }
   };
   /**
-   * 专项账本（11-18 待办第 7 条）：`mind.log`（两个想谁掐了谁）、`roll.log`（换卷与摘要）。
+   * 专项账本（11-18 待办第 7 条）：`mind.log`（两个想谁掐了谁、换卷与摘要，tag 分开）。
    *
    * 为什么分家：sense.log 是所有事件的时间线，一长就淹；查「刚才那句为什么被取消」
    * 只需要看想的那几行。分出来不影响 sense.log 仍然全记一份。
    */
   const noteTo = (name: string, line: string): void => {
-    try {
-      const dir = join(userRoot, 'logs');
-      mkdirSync(dir, { recursive: true });
-      void appendFile(join(dir, `${name}.log`), `${new Date().toISOString()} ${line}\n`).catch(() => {});
-    } catch {
-      /* 记不了日志不能影响说话 */
-    }
+    // 【11-19】原来按 name 分文件（mind.log / roll.log / …），现在统一进 mind.log，name 变 tag。
+    noteLog('mind.log', name, line);
   };
 
   /** 两个「想」的并发表：同会话新顶旧，4/5 级掐别的会话（11-17 第 3 批） */
@@ -5535,16 +5549,11 @@ export function apply(ctx: any): void {
       if (!source) return { kind: 'json', status: 400, obj: { ok: false, error: 'text 必填' } };
       // 【本鱼 · 11-01】摘要调试：哥哥报「只总结前半段」，先把送进来的原文长度和首尾记下来，
       // 好分清是上游把文本截了、还是模型自己只看了开头。
-      try {
-        const dir = join(userRoot, 'logs');
-        mkdirSync(dir, { recursive: true });
-        appendFileSync(
-          join(dir, 'summarize.log'),
-          `${new Date().toISOString()} chars=${source.length} head=${source.slice(0, 120).replace(/\s+/g, ' ')} | tail=${source.slice(-120).replace(/\s+/g, ' ')}\n`,
-        );
-      } catch {
-        /* 日志不影响摘要 */
-      }
+      noteLog(
+        'mind.log',
+        'summarize',
+        `chars=${source.length} head=${source.slice(0, 120).replace(/\s+/g, ' ')} | tail=${source.slice(-120).replace(/\s+/g, ' ')}`,
+      );
       const maxChars = Math.min(120, Math.max(20, Number(parsedSum.maxChars) || 60));
       // 【汐儿 · 11-03】提速一：短文本不值得走一次模型往返（实测 0.6~2.8s），按句切一下就能用，
       // 也更忠于原文（模型面对一两句常会改写语气）。阈值取 maxChars*2：这正是摘要的目标长度。
