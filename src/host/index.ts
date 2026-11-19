@@ -2977,6 +2977,12 @@ export function apply(ctx: any): void {
   };
   /** 在听或在想：别的声音让路（manual/urgent 例外） */
   const earMuted = (): boolean => earPhaseNow() !== 'idle';
+  /** 【汐儿 · 11-20 m30910】主气泡的「占位权」：碎碎念（1 级）不许盖掉陪伴/一眼看（2~3 级）刚写的那句。
+   * 记一句写到什么时候为止，过了就不管。 */
+  let sayBubbleGuard: { level: number; until: number } | null = null;
+  const markSayGuard = (level: number, duration: number | undefined): void => {
+    sayBubbleGuard = { level, until: Date.now() + Math.max(1_500, duration ?? 6_000) };
+  };
   const writeSayBubble = (
     petId: string,
     source: 'chat' | 'companion',
@@ -2985,6 +2991,8 @@ export function apply(ctx: any): void {
       image?: string;
       duration?: number;
       imageDuration?: number;
+      /** 谁写的：3 = 对话，2 = 陪伴/一眼看，1 = 碎碎念（默认按 source 推） */
+      level?: number;
       /** 第三方投喂用：常驻气泡 / 配一段动画（原 /services/bubble 的 sticky / anim） */
       sticky?: boolean;
       anim?: string;
@@ -2993,13 +3001,16 @@ export function apply(ctx: any): void {
     // 【汐儿 · 11-17 m24756】主气泡**只装她说的话**：只在正在录音那几秒让位。
     // 等待反馈是「状态」，交给副气泡【在想】，不许往主气泡塞占位词。
     if (earPhaseNow() === 'listen') return;
+    const level = payload.level ?? (source === 'companion' ? 2 : 3);
     if (source === 'companion') {
       void servicesProvider('main')
         .bubble.say({ petId, text: payload.text, duration: payload.duration, source: 'companion' })
         .catch(() => {});
+      markSayGuard(level, payload.duration);
       return;
     }
     state.writePet(petId, 'say', payload);
+    markSayGuard(level, payload.duration);
   };
 
   /**
@@ -3007,7 +3018,12 @@ export function apply(ctx: any): void {
    * 全身体只有这里能碰 `pets.<id>.say` —— 碎碎念、say-loud 表情包这些「不等声音」的写法都走它。
    * 以后接进 `mouth.ts` 时，只需要把这一处换成 `mouth.show()`，别处一个都不用动。
    */
-  const writeSayNow = (petId: string, payload: Record<string, unknown>): void => {
+  const writeSayNow = (petId: string, payload: Record<string, unknown>, level = 1): void => {
+    // 【汐儿 · 11-20 m30910】碎碎念不许盖掉她刚说的话：低级别让位给还在显示的高级别气泡
+    if (level < 2 && sayBubbleGuard !== null && Date.now() < sayBubbleGuard.until && sayBubbleGuard.level > level) {
+      noteBubble(`skip-now pet=${petId} level=${level} busy=${sayBubbleGuard.level}`);
+      return;
+    }
     state.writePet(petId, 'say', payload as never);
     noteBubble(`write-now pet=${petId} text=${String(payload.text ?? '').slice(0, 20)}`);
   };
@@ -3064,8 +3080,8 @@ export function apply(ctx: any): void {
    * - 嗓子没配好：整段当一个普通气泡写出去（不能因为没嗓子就不让人看见字）。
    */
   const runSpeakText = async (spec: SpeakSpec, myEpoch: number): Promise<SpeakOutcome> => {
-    // 【汐儿 · 11-16 m21310】说话期间在 hint 通道挂一行【在说】，说完就摘（不占头顶气泡）
-    if (spec.text.trim() !== '') pushHint('say', '【在说】', 'task');
+    // 【汐儿 · 11-20 m30910】【在说】改成**声音真的起来那一刻**才挂（原来在合成前就挂，
+    // 合成要 1.5~3 秒，看起来就是「提示先冒、声音后到」，哥哥说延迟高）。
     try {
       return await runSpeakTextInner(spec, myEpoch);
     } finally {
@@ -3158,6 +3174,8 @@ export function apply(ctx: any): void {
           return;
         }
         bubbleOwner = { petId, source };
+        // 【汐儿 · 11-20 m30910】声音起来了才挂【在说】（和气泡同一个起点）
+        if (spec.text.trim() !== '') pushHint('say', '【在说】', 'task');
         // 【汐儿 · 11-18 m27977】上下文两边同步：她**真说出口**的每句话都在这一刻进卷。
         // 以前只有对话那条路记一次整段（chatWithPet），陪伴 / 一眼看 / 说一句说的话一句都不进卷，
         // 结果她在陪伴里刚说完什么，转头聊天完全不知道 —— 哥哥说的「会说重复的话」就是这么来的。
@@ -4700,7 +4718,7 @@ export function apply(ctx: any): void {
     | { ok: true; text: string; image?: string }
     | {
         ok: false;
-        reason: 'provider-missing' | 'generate-error' | 'unknown-pet' | 'empty-pool';
+        reason: 'provider-missing' | 'generate-error' | 'unknown-pet' | 'empty-pool' | 'mouth-busy';
         message?: string;
       }
   > => {
@@ -4721,6 +4739,12 @@ export function apply(ctx: any): void {
       );
       if (!said) {
         return { ok: false, reason: 'empty-pool', message: '碎碎念池里没有可用的句子' };
+      }
+      // 【汐儿 · 11-20 m30910】碎碎念是 1 级：她正在说话（陪伴 / 一眼看 / 对话）时**整条让位**——
+      // 以前这里无条件 epoch+=1，等于把正在念的那句掐掉，看着就像「陪伴的话被碎碎念挤掉了」。
+      if (speakBusy()) {
+        noteSpeak('reject key=whisper priority=low reason=mouth-busy');
+        return { ok: false, reason: 'mouth-busy', message: '正在说话，碎碎念这次跳过' };
       }
       epoch += 1; // 碎碎念是「立刻说」：推一代，让还在合成中的旧句让位（哥哥 10-31 说的抢气泡）
       writeSayNow(petId, said as unknown as Record<string, unknown>);
