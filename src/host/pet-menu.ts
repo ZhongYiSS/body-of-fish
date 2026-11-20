@@ -34,6 +34,10 @@ export const STATE_PREFIX = '状态：';
 export const COMPANION_PREFIX = '看一眼：';
 /** 分组前缀：碎碎念那一层 */
 export const WHISPER_PREFIX = '碎碎念：';
+/** 【0.6 第 4 步】「看」层：取景三档 + 看图模型 + 一眼看（原「取景」与「看一眼」合并） */
+export const LOOK_PREFIX = '看：';
+/** 【0.6 第 4 步】「听」层：耳朵常驻 + 听写模型 + 歌词（原「状态」里那三条搬过来） */
+export const HEAR_PREFIX = '听：';
 
 /** 分组前缀：陪伴（看护）那一层（本鱼 · 11-09：常驻看屏幕、只在真的变了时出图）。
  *  11-09 哥哥改名：这一层挪上来叫「陪伴」，原来那个定时截一张的改叫「看一眼」。 */
@@ -189,9 +193,9 @@ export function watchPaceWord(pace: WatchPace | undefined): string {
  * 注册语义是「整体覆盖」，所以每次都要给全量：菜单项 = 当下的真实能力清单，
  * 不留下已经停掉却还挂着的僵尸项。
  *
- * 「看一眼：现在看一眼」必须注册：桌面壳的右键根菜单由 `sprite.js` 自己拼一条
- * （11-09 晚起发的是 `看一眼：现在看一眼`；更早是 `陪伴：看一眼`），宿主没注册这一项的话
- * 点了就是 delivered:false —— 点了没反应。
+ * 「看：常驻 · 现在看一眼」必须注册：桌面壳的右键根菜单由 `sprite.js` 自己摆位
+ * （0.6 第 4 步起是 `看：常驻 · 现在看一眼`；更早是 `看一眼：现在看一眼` / `陪伴：看一眼`），
+ * 宿主没注册这一项的话点了就是 delivered:false —— 点了没反应。
  */
 export function petMenuLabels(state: PetMenuState): string[] {
   const companion = state.companionRunning ? `开 ${shortTier(state.companionIntervalMs)}` : '关';
@@ -201,13 +205,8 @@ export function petMenuLabels(state: PetMenuState): string[] {
     //   一级分支标题直接写状态（壳按第一个全角冒号切，冒号前那段就是一级文字），
     //   这样不开状态层就能看见开没开、点一下就能开关。
     `${STATE_PREFIX}嗓子 · ${state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick)}`,
-    `${STATE_PREFIX}眼睛 · ${modeWord(state.vision)}`,
-    `${STATE_PREFIX}歌词 · ${state.lyricRunning ? '开' : '关'}`,
     // 【汐儿 · 11-11 m20199】联网查资料：哥哥说放状态子菜单里、默认开
     `${STATE_PREFIX}联网查 · ${state.searchEnabled === false ? '关' : '开'}`,
-    // 【11-20 体检 ⑦】耳朵常驻原来只能改配置文件才能开，菜单里给一个开关。
-    // 开着的时候念一句「6 秒变 3 秒」不方便塞进菜单，就在设置页那条提示里写清楚。
-    `${STATE_PREFIX}听常驻 · ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
     // 接入 DSH（哥哥 11-01：状态层里要有一个「把桌宠接到 DSH」的开关）；
     // 11-01 晚改：会话一多，菜单里一条一个就翻不动了 → 只留「选会话…」（开网页选），
     // 开关标签里带上当前接的那个会话短名，一眼能看出接的是谁。
@@ -228,32 +227,48 @@ export function petMenuLabels(state: PetMenuState): string[] {
         ]
       : []),
   ];
-  // 一眼那一层（哥哥 11-09 晚：时长只要「自定义时间」，不再列 1/2/3/5 分钟）
-  // 11-09 晚 m16044：分支标题带状态，开关就在分支里（第一项），不用再进状态层。
-  // 11-09 晚 m16273：关着的时候一级也要能看见「配的多久看一次」，
-  //   不然一级只写「关」，得进去才知道自己设的是 2 分钟还是 30 秒。
+  // 【0.6 第 4 步 · 哥哥 m31061】「取景」改名「看」，并把「看一眼」整组和「看图模型」搬进来：
+  //   看 = 取不走样的三档取景 + 一眼看的常驻开关 + 看图模型（原来散在「状态：眼睛」里）。
+  //   一级「看一眼」因此消失，壳要按「看」找这一层（sprite.js 的 takeBranch）。
+  // 陪伴的取景模式（下面「陪伴」层也用同一份，先提到这里声明）
+  const watchModeNow: WatchMode = state.watch?.mode ?? 'auto';
+  for (const mode of WATCH_MODES) {
+    const mark = watchModeNow === mode ? '✓ ' : '';
+    labels.push(`${LOOK_PREFIX}${mark}${watchModeWord(mode)}`);
+  }
+  // 记录目录归「看」：它记录的就是按这套取景看到的东西
+  labels.push(`${LOOK_PREFIX}看他看到的（记录目录）…`);
+  // 看图模型：本地 / 云 / 关（点一下循环）；标 ✓ 的那档就是现在的
+  {
+    const now = modeWord(state.vision);
+    for (const word of ['本地', '云', '关']) {
+      labels.push(`${LOOK_PREFIX}看图 · ${word === now ? '✓ ' : ''}${word}`);
+    }
+  }
+  // 一眼看的常驻开关（原「看一眼 · 开 N 分钟」整组）：
+  //   关着也把配的间隔写在一级里，不用进去才知道设的是 2 分钟还是 30 秒。
   const lookTier = shortTier(state.companionIntervalMs);
-  const lookHead = state.companionRunning
-    ? `看一眼 · 开 ${lookTier}`
+  const lookState = state.companionRunning
+    ? `常驻 · ✓ 开着（${lookTier}）`
     : state.companionIntervalMs > 0
-      ? `看一眼 · 关（${lookTier}）`
-      : '看一眼 · 关';
-  labels.push(`${lookHead}：${state.companionRunning ? '✓ 开着（点一下关）' : '开（点一下开）'}`);
-  labels.push(`${lookHead}：现在看一眼`);
-  labels.push(`${lookHead}：自定义时间…`);
+      ? `常驻 · 关（${lookTier}，点一下开）`
+      : '常驻 · 关（点一下开）';
+  labels.push(`${LOOK_PREFIX}${lookState}`);
+  labels.push(`${LOOK_PREFIX}常驻 · 现在看一眼`);
+  labels.push(`${LOOK_PREFIX}常驻 · 自定义时间…`);
+
+  // 【0.6 第 4 步】「听」层：耳朵常驻 + 听写模型 + 歌词，全是跟「听」有关的东西。
+  //   歌词在这台机器上只有开关（lyric-agent 没有间隔设置，别在菜单里摆一个点不动的假项）。
+  labels.push(
+    `${HEAR_PREFIX}耳朵常驻 · ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
+  );
+  labels.push(`${HEAR_PREFIX}听写模型 · medium`);
+  labels.push(`${HEAR_PREFIX}歌词 · ${state.lyricRunning ? '✓ 开（点一下关）' : '关（点一下开）'}`);
   // 陪伴那一层（11-09）：三档节奏 + 出声 + 开关（标题带状态，开关在分支第一项）。
   // 同上：关着也要看见当前档位（哥哥 11-09 晚 m16273）
   // 【汐儿 · 11-11 m19216】哥哥要的头是「陪伴 · 游戏/视频 · 开/关（正常/密）」——
   //   模式和档位都摆到一级，一眼就知道她在按哪套规则盯、现在开没开。
-  const watchModeNow: WatchMode = state.watch?.mode ?? 'auto';
-  // 【汐儿 · 11-17 m25895 A 方案】取景三档提到一级：一眼看与陪伴都受它控制。
-  //   陪伴标题因此不再重复模式词（原来「陪伴 · 自动 · 开（正常）」，现在「陪伴 · 开（正常）」）。
-  for (const mode of WATCH_MODES) {
-    const mark = watchModeNow === mode ? '✓ ' : '';
-    labels.push(`取景：${mark}${watchModeWord(mode)}`);
-  }
-  // 「看他看到的（记录目录）…」也归到取景这一层：它记录的就是按这套取景看到的东西
-  labels.push('取景：看他看到的（记录目录）…');
+  // 【0.6 第 4 步】取景三档与记录目录已经并入「看」层（见上），这里不再重复。
   const watchHead = state.watch
     ? `陪伴 · ${state.watch.running ? '开' : '关'}（${watchPaceWord(state.watch.pace)}）`
     : '陪伴 · 关';
@@ -299,6 +314,8 @@ export type PetMenuAction =
   /** 状态层第四项：联网查资料（默认开，哥哥 11-11 m20199 放状态子菜单） */
   | { readonly kind: 'search-toggle' }
   | { readonly kind: 'ear-resident-toggle' }
+  /** 【0.6 第 4 步】「听：听写模型 · medium」：本机只有 medium 一档，点了给一句说明 */
+  | { readonly kind: 'asr-model' }
   | { readonly kind: 'cycle-vision' }
   | { readonly kind: 'cycle-voice' }
   | { readonly kind: 'whisper-enable' }
@@ -391,7 +408,33 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
     return { kind: 'watch-voice-toggle' };
   }
   if (text === '陪伴：看他看到的（记录目录）…') return { kind: 'watch-open-log' };
-  // 【汐儿 · 11-17 m25895 A 方案】一级「取景」层（全屏 / 自动 / 窗口 / 记录目录）
+  // 【0.6 第 4 步】「看」层：取景三档 / 记录目录 / 看图模型 / 一眼看常驻
+  if (text.startsWith(LOOK_PREFIX)) {
+    const rest = text.slice(LOOK_PREFIX.length).replace(/^✓\s*/u, '').trim();
+    if (rest === '全屏') return { kind: 'watch-mode', mode: 'full' };
+    if (rest === '自动') return { kind: 'watch-mode', mode: 'auto' };
+    if (rest === '窗口') return { kind: 'watch-mode', mode: 'window' };
+    if (rest.startsWith('看他看到的')) return { kind: 'watch-open-log' };
+    // 看图模型：点任意一档都往下循环（和状态层原来那条一致：关 → 本地 → 云 → 关）
+    if (rest.startsWith('看图')) return { kind: 'cycle-vision' };
+    if (rest.startsWith('常驻')) {
+      const tail = rest.slice('常驻'.length).replace(/^\s*·\s*/u, '').trim();
+      if (tail.startsWith('现在看一眼')) return { kind: 'look' };
+      if (tail.startsWith('自定义')) return { kind: 'companion-custom' };
+      if (tail.startsWith('✓') || tail.startsWith('开着')) return { kind: 'companion-stop' };
+      return { kind: 'companion-toggle' };
+    }
+    return null;
+  }
+  // 【0.6 第 4 步】「听」层
+  if (text.startsWith(HEAR_PREFIX)) {
+    const rest = text.slice(HEAR_PREFIX.length).replace(/^✓\s*/u, '').trim();
+    if (rest.startsWith('耳朵常驻')) return { kind: 'ear-resident-toggle' };
+    if (rest.startsWith('听写模型')) return { kind: 'asr-model' };
+    if (rest.startsWith('歌词')) return { kind: 'lyric-toggle' };
+    return null;
+  }
+  // 旧版「取景：」还认（壳里可能残留旧标签）
   if (text.startsWith('取景：')) {
     const rest = text.slice('取景：'.length).replace(/^✓\s*/u, '').trim();
     if (rest === '全屏') return { kind: 'watch-mode', mode: 'full' };
@@ -465,6 +508,7 @@ export function petMenuFeedback(
     case 'search-toggle':
     // 体检 ⑦：耳朵常驻开关，宿主会把「开了/关了」放进 message
     case 'ear-resident-toggle':
+    case 'asr-model':
     case 'cycle-vision':
     case 'cycle-voice':
       return result.message ?? '切换好了';

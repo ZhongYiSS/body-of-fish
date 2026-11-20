@@ -52,8 +52,8 @@ test('标签：前缀只有状态/陪伴/碎碎念，长度与条数都在上限
   });
   for (const label of [...petMenuLabels(idle), ...running]) {
     // 只许这几种前缀：多一种就会在壳里多出一层没人排过的菜单
-    // 11-17 m25895：新增一级「取景」（全屏/自动/窗口/记录目录）
-    assert.match(label, /^(状态|陪伴|看一眼|碎碎念|取景)(\s*·[^：]*)?：/, `前缀不在约定里：${label}`);
+    // 【0.6 第 4 步】一级只剩 状态 / 看 / 听 / 陪伴 / 碎碎念（取景并入「看」，一眼看也并入「看」）
+    assert.match(label, /^(状态|看|听|陪伴|碎碎念)(\s*·[^：]*)?：/, `前缀不在约定里：${label}`);
     // 一个标签里只能有一个分组冒号，否则会多套一层
     assert.equal(label.split('：').length - 1, 1, `多了一个分组冒号会多套一层：${label}`);
     assert.ok(label.length <= 32, `label 超过 LABEL_MAX=32：${label}`);
@@ -67,19 +67,14 @@ test('标签：前缀只有状态/陪伴/碎碎念，长度与条数都在上限
   assert.equal(new Set(running).size, running.length, '同一 owner 内 label 必须唯一');
 });
 
-test('状态二级：顺序是 嗓子/眼睛/歌词/联网查、值跟着真实状态走', () => {
+test('状态二级：只剩 嗓子/联网查/接入（眼睛、歌词、听常驻都搬进「看」「听」）', () => {
   const labels = petMenuLabels(idle);
   const stateItems = labels.filter((label) => label.startsWith(STATE_PREFIX));
   assert.deepEqual(stateItems, [
-    // 11-09 晚 m16044：陪伴 / 看一眼的开关挪进各自的一级分支，一级标题直接带状态，
-    // 状态层只剩真正要「切换值」的四项（点一下换下一个，看当前值才知道点完是什么）。
+    // 【0.6 第 4 步】状态层只留「不归看、听那两层」的东西。
     '状态：嗓子 · 关',
-    '状态：眼睛 · 关',
-    '状态：歌词 · 关',
     // 11-11 m20199：联网查资料（默认开）
     '状态：联网查 · 开',
-    // 11-20 体检 ⑦：耳朵常驻（whisper 只加载一次）——默认关
-    '状态：听常驻 · 关（点一下开）',
     // 11-01 新增：装插件这一项不依赖桥是否连上（新用户第一次就靠它把插件装进 DSH）
     '状态：接入 · 装插件到 DSH…',
   ]);
@@ -93,32 +88,35 @@ test('状态二级：顺序是 嗓子/眼睛/歌词/联网查、值跟着真实�
     voice: 'remote',
     watch: { running: true, pace: 'normal' },
   }).filter((label) => label.startsWith(STATE_PREFIX));
-  assert.deepEqual(on, [
-    '状态：嗓子 · 云',
-    '状态：眼睛 · 本地',
-    '状态：歌词 · 开',
-    '状态：联网查 · 开',
-    '状态：听常驻 · ✓ 开（点一下关）',
-    '状态：接入 · 装插件到 DSH…',
-  ]);
+  assert.deepEqual(on, ['状态：嗓子 · 云', '状态：联网查 · 开', '状态：接入 · 装插件到 DSH…']);
 });
 
-test('看一眼层：标题带状态 + 开关 + 现在看一眼 + 自定义时间…', () => {
+test('看层：取景三档 + 记录目录 + 看图模型 + 一眼看常驻（0.6 第 4 步）', () => {
   const off = petMenuLabels(idle);
-  // 哥哥 11-09 晚：时长全部收进自定义小窗，菜单里不再一项一档
-  assert.ok(off.includes('看一眼 · 关：开（点一下开）'), '关着的时候第一项就是打开它');
-  assert.ok(off.includes('看一眼 · 关：现在看一眼'), '要能立刻看一眼');
-  assert.ok(off.includes('看一眼 · 关：自定义时间…'), '要能开小窗填时间');
-  assert.ok(!off.some((label) => label.startsWith('看一眼 · 关：开 ')), '不该再列具体档位');
-  assert.ok(!off.some((label) => label.includes('关掉')), '没开的时候不该有关停项');
+  // 取景三档还在，但挂在「看」下面
+  assert.ok(off.includes('看：全屏') && off.includes('看：窗口'), '三档都在一层里');
+  assert.ok(off.some((label) => label === '看：✓ 自动' || label === '看：自动'), '自动档要在');
+  assert.ok(off.includes('看：看他看到的（记录目录）…'), '记录目录归「看」');
+  // 看图模型三档，当前那档带 ✓
+  assert.ok(off.includes('看：看图 · ✓ 关'), '默认不看图，关那档带 ✓');
+  assert.ok(off.includes('看：看图 · 本地') && off.includes('看：看图 · 云'));
+  // 一眼看整组：开关 + 现在看一眼 + 自定义时间
+  assert.ok(off.includes('看：常驻 · 关（点一下开）'), '关着的时候第一项就是打开它');
+  assert.ok(off.includes('看：常驻 · 现在看一眼'), '要能立刻看一眼');
+  assert.ok(off.includes('看：常驻 · 自定义时间…'), '要能开小窗填时间');
+  assert.ok(!off.some((label) => label.startsWith('看一眼')), '旧一级「看一眼」不该再出现');
+  assert.ok(!off.some((label) => label.startsWith('取景')), '旧一级「取景」不该再出现');
 
-  // 11-09 晚 m16273：关着的时候一级也要报配置好的时长 / 档位
+  // 关着也要看见配置的间隔
   const paused = petMenuLabels({ ...idle, companionIntervalMs: 120000, watch: { running: false, pace: 'calm' } });
-  assert.ok(paused.includes('看一眼 · 关（2 分钟）：开（点一下开）'), '关着也要看见配置的时长');
-  assert.ok(paused.includes('陪伴 · 关（轻）：开（点一下开）'), '关着也要看见配置的档位');
+  assert.ok(paused.includes('看：常驻 · 关（2 分钟，点一下开）'), '关着也要看见配置的时长');
+  assert.ok(paused.includes('陪伴 · 关（轻）：开（点一下开）'), '陪伴层照样报档位');
   const on = petMenuLabels({ ...idle, companionRunning: true, companionIntervalMs: 120000 });
-  assert.ok(on.includes('看一眼 · 开 2 分钟：✓ 开着（点一下关）'), '开着时标题报间隔、第一项是关掉它');
-  assert.ok(!on.some((label) => label.startsWith('看一眼 · 关：')), '开着时标题不该还是「关」');
+  assert.ok(on.includes('看：常驻 · ✓ 开着（2 分钟）'), '开着时报间隔 + 关掉它的入口');
+  // 看图当前档跟着状态走
+  const saved = petMenuLabels({ ...idle, vision: 'local' });
+  assert.ok(saved.includes('看：看图 · ✓ 本地'));
+  assert.ok(!saved.includes('看：看图 · ✓ 关'));
 });
 
 test('陪伴层（原看护）：标题带状态 + 开关 + 三档节奏 + 出声', () => {
@@ -150,7 +148,7 @@ test('陪伴层（原看护）：标题带状态 + 开关 + 三档节奏 + 出�
 test('陪伴层：出声文案说清状态 + 记录目录那一行（11-09 晚 m16399）', () => {
   const off = petMenuLabels({ ...idle, watch: { running: true, pace: 'normal', speak: false } });
   assert.ok(off.includes('陪伴 · 开（正常）：不出声（点一下开）'), '没开声音要写「不出声（点一下开）」');
-  assert.ok(off.includes('取景：看他看到的（记录目录）…'), '记录目录入口归到取景这一层');
+  assert.ok(off.includes('看：看他看到的（记录目录）…'), '记录目录入口归到「看」这一层');
   assert.deepEqual(parsePetMenuLabel('陪伴：✓ 会出声（点一下静音）'), { kind: 'watch-voice-toggle' });
   assert.deepEqual(parsePetMenuLabel('陪伴：不出声（点一下开）'), { kind: 'watch-voice-toggle' });
   assert.deepEqual(parsePetMenuLabel('陪伴：看他看到的（记录目录）…'), { kind: 'watch-open-log' });
@@ -311,16 +309,16 @@ test('真实 MenuRegistry：注册 → 点击 → 长轮询取回，读一次就
   const registry = new MenuRegistry();
   assert.equal(registry.register({ owner: PET_MENU_OWNER, labels: petMenuLabels(idle) }).ok, true);
 
-  const clicked = registry.click({ owner: PET_MENU_OWNER, label: '看一眼 · 关：现在看一眼', pet: 'main' });
+  const clicked = registry.click({ owner: PET_MENU_OWNER, label: '看：常驻 · 现在看一眼', pet: 'main' });
   assert.deepEqual(clicked, { ok: true, delivered: true });
 
   const events = await registry.poll(PET_MENU_OWNER, 10);
   assert.ok(events);
-  assert.equal(events['看一眼 · 关：现在看一眼'], 'main');
+  assert.equal(events['看：常驻 · 现在看一眼'], 'main');
 
   const again = await registry.poll(PET_MENU_OWNER, 10);
   assert.ok(again);
-  assert.equal(again['看一眼 · 关：现在看一眼'], null, '读取即消费：闩锁不是队列');
+  assert.equal(again['看：常驻 · 现在看一眼'], null, '读取即消费：闩锁不是队列');
 });
 
 test('owner 被清掉后 poll 回 null —— 宿主必须重新注册', async () => {
@@ -351,8 +349,8 @@ test('陪伴层一级标题带模式（11-16 m21257）：陪伴 · 全屏/窗口
     on.some((label) => label.startsWith('陪伴 · 开（密）：✓ 开着（点一下关）')),
     '一级标题要写明按「视频」那套盯',
   );
-  assert.ok(on.includes('取景：✓ 窗口'));
-  assert.ok(on.includes('取景：全屏') && on.includes('取景：自动'), '三档都在一级');
+  assert.ok(on.includes('看：✓ 窗口'));
+  assert.ok(on.includes('看：全屏') && on.includes('看：自动'), '三档都在「看」层');
   assert.ok(!on.some((label) => label.startsWith('游戏陪伴')), '改回「陪伴 · 模式」了，旧名一行都不该剩');
 
   // 头里多出来的「· 模式」不影响解析：档位、模式、出声、记录都照样认

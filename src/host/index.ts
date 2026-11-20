@@ -4141,6 +4141,10 @@ export function apply(ctx: any): void {
         break;
       }
       // 【11-20 体检 ⑦】听常驻开关（写配置 ear.resident；听.py 每次录音前读 /services/asr）
+      // 【0.6 第 4 步】「听：听写模型 · medium」：本机只有一档，点了说明一句，不假装能切
+      case 'asr-model':
+        result = { ok: true, message: '听写模型只有 medium 一档（本机没装别的）' };
+        break;
       case 'ear-resident-toggle': {
         const next = !earResident();
         updateUserConfig((raw) => {
