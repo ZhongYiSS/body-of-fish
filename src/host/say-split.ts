@@ -36,12 +36,46 @@ export function splitSentences(text: string, maxParts: number = DEFAULT_MAX_SAY_
 
   const limit = Math.max(1, Math.floor(maxParts));
   // 先按 80 字把每个句子切短（长句不切会整段合成）
-  const short = parts.flatMap((piece) => splitLong(piece, MAX_SEGMENT_CHARS));
+  const short = mergeFillers(parts.flatMap((piece) => splitLong(piece, MAX_SEGMENT_CHARS)));
   if (short.length <= limit) return short;
   const head = short.slice(0, limit - 1);
   // 超出的部分并进最后一句；并完还超 80 就继续硬截（保每段 ≤80）
   head.push(...splitLong(short.slice(limit - 1).join(''), MAX_SEGMENT_CHARS));
   return head;
+}
+
+/**
+ * 【11-20 体检 ④】纯语气词的短句（「咕噜…」「嗯…」「哦哦」）不单独成一句，并到下一句里。
+ *
+ * 为什么：一句 3 字的气泡刚冒就被下一句顶掉，看着像「闪了一下」；
+ * 念起来也断得很硬。并进下一句之后，气泡、语音、上下文都只有一句。
+ */
+const FILLER_CHARS = /^[\s咕噜嗯啊哦呀吧啦哈嘿呜噗呜呼呀嘛诶欸哎~～…。！？!?，,]+$/u;
+const FILLER_MAX_CHARS = 5;
+
+function isFillerSentence(text: string): boolean {
+  const stripped = text.trim();
+  return stripped !== '' && stripped.length <= FILLER_MAX_CHARS && FILLER_CHARS.test(stripped);
+}
+
+function mergeFillers(parts: string[]): string[] {
+  if (parts.length <= 1) return parts;
+  const out: string[] = [];
+  let carry = '';
+  for (const part of parts) {
+    if (isFillerSentence(part)) {
+      carry += part;
+      continue;
+    }
+    out.push(carry + part);
+    carry = '';
+  }
+  if (carry !== '') {
+    // 落在最后：并回上一句，别单独冒一个气泡
+    if (out.length > 0) out[out.length - 1] += carry;
+    else out.push(carry);
+  }
+  return out;
 }
 
 /** 超长的段：先在逗号 / 顿号处切，仍超就按字数硬截；一个字都不丢。 */

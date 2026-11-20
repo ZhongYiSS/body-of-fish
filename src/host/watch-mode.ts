@@ -43,8 +43,8 @@ const FFMPEG_TIMEOUT_MS = 15_000;
  * 从 1280×800 降到 1024×640：识图快一点、token 少三成，字还认得清。
  * 宽高都是 42 的倍数（DeepSeek 视觉 patch 是 42px 一格），对齐了不浪费。
  */
-export const STILL_W = 1008;
-export const STILL_H = 630;
+export const STILL_W = 1536;
+export const STILL_H = 960;
 
 /** 网格打分：64×36，每格取 4 个采样点求平均（同 see-now 的 gridRgb） */
 const SCAN_W = 64;
@@ -182,6 +182,16 @@ export const DEFAULT_TUNING: WatchTuning = {
   paces: WATCH_PACES,
 };
 
+/** 历史上的「默认值」两套都低于清晰度门槛，成对命中就当用户没设过（11-20 体检） */
+const LEGACY_STILL_SIZES: ReadonlyArray<readonly [number, number]> = [
+  [1008, 630],
+  [1280, 800],
+];
+
+function isLegacyStillSize(width: unknown, height: unknown): boolean {
+  return LEGACY_STILL_SIZES.some(([w, h]) => width === w && height === h);
+}
+
 /** 把外部来的（配置里、设置页里）半截数字夹到安全范围，缺项回落默认 */
 export function normalizeTuning(raw?: Partial<WatchTuning> | null): WatchTuning {
   const pick = (value: unknown, fallback: number, lo: number, hi: number): number => {
@@ -203,8 +213,10 @@ export function normalizeTuning(raw?: Partial<WatchTuning> | null): WatchTuning 
     cutMinGapSec: pick(raw?.cutMinGapSec, DEFAULT_TUNING.cutMinGapSec, 0, 60),
     settleFrames: Math.round(pick(raw?.settleFrames, DEFAULT_TUNING.settleFrames, 1, 30)),
     integralLight: pick(raw?.integralLight, DEFAULT_TUNING.integralLight, 0.5, 100),
-    stillWidth: Math.round(pick(raw?.stillWidth, DEFAULT_TUNING.stillWidth, 320, 4096)),
-    stillHeight: Math.round(pick(raw?.stillHeight, DEFAULT_TUNING.stillHeight, 200, 2560)),
+    // 【11-20】1008×630（0.5.0 出厂）和 1280×800（0.5.2 的旧默认）都低于清晰度门槛，
+    // 老配置里存的就是这两个数 → 成对命中就当没设过，跟着新默认走（1536×960）。
+    stillWidth: Math.round(pick(isLegacyStillSize(raw?.stillWidth, raw?.stillHeight) ? undefined : raw?.stillWidth, DEFAULT_TUNING.stillWidth, 320, 4096)),
+    stillHeight: Math.round(pick(isLegacyStillSize(raw?.stillWidth, raw?.stillHeight) ? undefined : raw?.stillHeight, DEFAULT_TUNING.stillHeight, 200, 2560)),
     paces: { calm: pace('calm'), normal: pace('normal'), dense: pace('dense') },
   };
 }

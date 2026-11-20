@@ -214,6 +214,8 @@ import {
   buildDetailPrompt,
   buildWatchPrompt,
   compressScene,
+  DEFAULT_DETAIL_PROMPT,
+  DEFAULT_WATCH_PROMPT,
   emptyScene,
   idleAllowsSpeak,
   mergeScene,
@@ -225,6 +227,7 @@ import {
 } from './game-talk';
 import { listWindows, readForeground, type ForegroundInfo } from './idle';
 import { composeGrid, GRID_FRAMES, removeQuietly } from './grid';
+import { DETAIL_STOCK, WATCH_STOCK, freshTemplate } from './legacy-prompts';
 import { contextLine, pushTimeline, readLiveContext, type TimelineEntry } from './screen-context';
 import { normalizeWatchMode, pageName, pickWindow, targetLine, type WatchMode, type WindowInfo } from './screen-target';
 import { searchWeb, wikiLine } from './web-search';
@@ -1654,10 +1657,17 @@ export function apply(ctx: any): void {
    * 提示词模板：空串 = 用内置默认。
    * 【汐儿 · 11-16 m21304】只剩一套：哥哥说「只需要一套，不用再去切换提示词增加消耗」。
    */
+  /**
+   * 【11-20 体检】配置里存着的模板，等于出厂默认（含历史版本）的一律当「没设过」。
+   * 不然代码改提示词只是自娱自乐：老配置里那份副本会一直盖在上面（实测陪伴到 0.6
+   * 还在用 0.5.0 的模板，看不到 {{window}} / {{context}}）。
+   */
   const watchTemplates = (): { prompt: string; detail: string } => {
     const section = watchSection();
-    const str = (value: unknown): string => (typeof value === 'string' ? value : '');
-    return { prompt: str(section.prompt), detail: str(section.detailPrompt) };
+    return {
+      prompt: freshTemplate(section.prompt, WATCH_STOCK),
+      detail: freshTemplate(section.detailPrompt, DETAIL_STOCK),
+    };
   };
   /** 两次开口至少隔多久（秒 → 毫秒），默认 45 秒 */
   const watchTalkGapMs = (): number => {
@@ -1947,7 +1957,9 @@ export function apply(ctx: any): void {
     try {
       await mkdir(watchSheetDir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const name = `${stamp}_${meta.reason}.png`;
+      // 【11-20 体检】内容是 JPEG（encodeJpeg 出的），扩展名别再说谎；
+      // 老的 .png 清理时一并收（见 pruneWatchSheets）。
+      const name = `${stamp}_${meta.reason}.jpg`;
       await writeFile(join(watchSheetDir, name), png);
       await pruneWatchSheets();
       return name;
@@ -1958,13 +1970,12 @@ export function apply(ctx: any): void {
   /** 哥哥 11-09 晚 m16721 说留一天；11-20 m32088 改成「别留太多」→ 3 天 / 150MB（原来是 1 天 / 200MB）。
    *  规则在 ./retention（先按 24 小时、再按 200MB，从最老的删，永远留最新 20 张）。 */
   const pruneWatchSheets = async (): Promise<void> => {
-    await pruneDir(watchSheetDir, {
-      now: Date.now(),
-      keepDays: 3,
-      maxBytes: 150 * 1024 * 1024,
-      ext: '.png',
-      log: (line) => console.log(line),
-    });
+    const now = Date.now();
+    const log = (line: string): void => console.log(line);
+    // 0.6 起是 .jpg；0.5.x 留下的是 .png（内容同样是 JPEG），两种都要收，不然老图永远清不掉。
+    for (const ext of ['.jpg', '.png']) {
+      await pruneDir(watchSheetDir, { now, keepDays: 3, maxBytes: 150 * 1024 * 1024, ext, log });
+    }
   };
   const watchSheet = async (png: Buffer, meta: WatchSheetMeta): Promise<void> => {
     const eyes = servicesProvider('main').eyes.available();

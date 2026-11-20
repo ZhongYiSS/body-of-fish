@@ -88,7 +88,7 @@ export const DEFAULT_WATCH_PROMPT = [
 
 /** 「回看」那一问的默认模板；可用占位符：question */
 export const DEFAULT_DETAIL_PROMPT = [
-  '这是刚刚那一屏的原图（1280×800）。',
+  '这是刚刚那一屏的原图（整屏截图，宽 1536 上下）。',
   '他在看的是：{{window}}',
   '只回答这一件事：{{question}}',
   '40 字以内，直接给答案（名字、数字、字面上的字），不要描述画面，不要评价，不要称呼，不要念文件名和路径。看不清就写「看不清」。',
@@ -154,7 +154,9 @@ export function parseWatchReply(text: string): WatchReply {
     if (!hit) continue;
     const slot = hit[1];
     const body = hit[2]!.trim();
-    if (slot === '1') out.note = clean(body, 60);
+    // 【11-20 体检】模板写的是 `1|关键点：…`，模型经常把这四个字一起回过来，
+    // 60 字上限就被白吃了，笔记里也一直挂着「关键点：」。
+    if (slot === '1') out.note = clean(body.replace(/^(关键点|笔记|观察|要点)\s*[:：]?\s*/u, ''), 60);
     else if (slot === '2') {
       const n = Number((/\d/.exec(body) ?? ['1'])[0]);
       out.imp = n >= 1 && n <= 3 ? n : 1;
