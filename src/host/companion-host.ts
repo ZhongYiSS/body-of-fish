@@ -12,7 +12,7 @@
  * 为什么截两次：指纹要的是**同一时刻**的小图（省内存、算得快），识图要的是能看清的整图。
  * 一次 ffmpeg 只能出一样，所以并发跑两个进程；只有陪伴开着的时候才会跑（默认关）。
  */
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { captureGray, captureJpegFile } from './capture';
@@ -55,6 +55,9 @@ export function createScreenCapture(options: ScreenCaptureOptions): ScreenCaptur
       // 比原来 960 宽的 PNG 又清楚又小。算指纹的小图仍是 raw（2304 字节）。
       const jpg = join(dir, `shot-${seq % 4}.jpg`);
       const raw = join(dir, `thumb-${seq % 4}.raw`);
+      // 0.6 起截图只有 jpg（原先是 960 宽的 png）。同一个槽位写过 jpg 就把老 png 清掉，
+      // 免得两次改版留下的旧格式越攒越多（哥哥 m32229：「该合并的合并」）。
+      rmSync(join(dir, `shot-${seq % 4}.png`), { force: true });
       // 两个进程并发：一个出能看的整图，一个出算指纹的小图（都走 capture.ts，超时一致）
       await Promise.all([
         captureJpegFile({ ffmpegPath: ffmpeg, file: jpg, ...(width === undefined ? {} : { width }) }),

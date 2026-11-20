@@ -91,3 +91,27 @@ test('countFiles 递归数文件（排查用）', () => {
   assert.equal(countFiles(join(root, 'a')), 2);
   assert.equal(statSync(join(root, 'a')).isDirectory(), true);
 });
+
+test('清扫窗口：搬家后 30 天内会扫老目录，窗口一过就不再碰（m32229）', () => {
+  const root = makeRoot();
+  const first = migrateLayoutSync(root);
+  assert.equal(first.already, false);
+  const marker = JSON.parse(readFileSync(join(root, 'layout.json'), 'utf8')) as { sweepUntil: number };
+  assert.ok(marker.sweepUntil > Date.now(), '标记里要写清扫截止');
+
+  // 窗口内：旧实例又写出老目录 → 下次启动跟着搬
+  mkdirSync(join(root, 'companion-shots'), { recursive: true });
+  writeFileSync(join(root, 'companion-shots', 'shot-3.jpg'), 'x');
+  assert.equal(migrateLayoutSync(root).moved, 1);
+
+  // 窗口过了：同样有老目录也不搬（启动路径上不再常驻探测）
+  writeFileSync(
+    join(root, 'layout.json'),
+    JSON.stringify({ version: 2, at: new Date().toISOString(), sweepUntil: Date.now() - 1000 }),
+  );
+  mkdirSync(join(root, 'companion-shots'), { recursive: true });
+  writeFileSync(join(root, 'companion-shots', 'shot-4.jpg'), 'y');
+  const late = migrateLayoutSync(root);
+  assert.equal(late.moved, 0);
+  assert.equal(late.already, true);
+});

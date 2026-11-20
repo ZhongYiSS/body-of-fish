@@ -61,6 +61,9 @@ export function dataLayout(root: string): DataLayout {
   };
 }
 
+/** 搬完以后还继续扫老目录多久（哥哥 m32229：「会不会变成每次启动都检测」——扫 30 天就收手） */
+export const SWEEP_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** 一条搬迁：from 里所有内容进 to（目录合并，文件覆盖同名） */
 export interface MovePlan {
   readonly from: string;
@@ -137,16 +140,23 @@ export interface MigrationReport {
 export function migrateLayoutSync(root: string, log?: (line: string) => void): MigrationReport {
   const marker = join(root, MARKER);
   let already = false;
+  let sweeping = false;
   if (existsSync(marker)) {
     try {
-      const parsed = JSON.parse(readFileSync(marker, 'utf8')) as { version?: unknown };
+      const parsed = JSON.parse(readFileSync(marker, 'utf8')) as { version?: unknown; sweepUntil?: unknown; at?: unknown };
       already = Number(parsed.version) >= LAYOUT_VERSION;
+      // 老标记没有 sweepUntil（刚搬过的那一版）→ 按搬家时间往后算一个窗口
+      const until = Number(parsed.sweepUntil) || (Date.parse(String(parsed.at ?? '')) + SWEEP_WINDOW_MS);
+      sweeping = Number.isFinite(until) && Date.now() < until;
     } catch {
       /* 标记坏了就当没搬过，下面的搬迁本身是幂等的 */
     }
   }
-  // 【11-20】即使打过标记也要再扫一遍：换版的时候旧实例可能还在往老路径写，
-  // 它写出来的那几个文件下次启动得能跟着搬走，不能因为「标记是 v2」就烂在原地。
+  // 【11-20 m32229】打过标记以后还要再扫一阵子：换版的时候旧实例可能还在往老路径写。
+  // 但只在窗口内扫（默认 30 天），窗口一过就不再碰文件系统——启动路径上不该常驻一个「老目录探测」。
+  if (already && !sweeping) {
+    return { moved: 0, version: LAYOUT_VERSION, already: true, removed: [], problems: [] };
+  }
   const pending = planLayoutMigration(root);
   if (already && pending.length === 0) {
     return { moved: 0, version: LAYOUT_VERSION, already: true, removed: [], problems: [] };
@@ -189,7 +199,17 @@ export function migrateLayoutSync(root: string, log?: (line: string) => void): M
     mkdirSync(layout.watchNotes, { recursive: true });
     writeFileSync(
       marker,
-      `${JSON.stringify({ version: LAYOUT_VERSION, at: new Date().toISOString(), moved }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          version: LAYOUT_VERSION,
+          at: new Date().toISOString(),
+          moved,
+          // 清扫窗口：这段时间内每次启动仍会看一眼老目录（旧实例可能还在写），过了就彻底不管
+          sweepUntil: Date.now() + SWEEP_WINDOW_MS,
+        },
+        null,
+        2,
+      )}\n`,
       'utf8',
     );
   } catch (error) {
