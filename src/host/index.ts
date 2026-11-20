@@ -3171,6 +3171,66 @@ export function apply(ctx: any): void {
   const cardInjectCount = (): number => sectionInt('context', 'cardInject', CARD_INJECT, 1, 20);
 
   /**
+   * 合成一句（带体积校验）：极短句（一个字）SAPI 会合成出 46 字节的空 wav（只有文件头），
+   * 合成完先量大小，太小重试一次。
+   *
+   * 【汐儿 · 11-20 半流式】从 runSpeakTextInner 里提出来，好让「提前合成」和「播放」共用同一个入口。
+   */
+  const synthLine = async (line: string): Promise<{ audio: Uint8Array; mime: string } | null> => {
+    const attempt = async (): Promise<{ audio: Uint8Array; mime: string } | null> => {
+      try {
+        const said = await servicesProvider('main').voice.speak({ text: line });
+        if (!said || said.audio.byteLength < 2000) {
+          noteVoiceIssue(`synth-thin bytes=${said?.audio.byteLength ?? 0} say=${line.slice(0, 24)}`);
+          return null;
+        }
+        return said;
+      } catch {
+        return null;
+      }
+    };
+    return (await attempt()) ?? (await attempt());
+  };
+
+  /**
+   * 提前合成的池子：key = 句子文本，value = 已经在跑的那次合成。
+   *
+   * 【汐儿 · 11-20 半流式】生成还是流式的，第一句在整段生成完之前就定型了；
+   * 先开跑合成，等播放侧来取时多半已经好了——这一两秒就是这么省下的。
+   */
+  const synthWarm = new Map<string, { at: number; job: Promise<{ audio: Uint8Array; mime: string } | null> }>();
+  const SYNTH_WARM_TTL_MS = 60_000;
+  const pruneWarmSynth = (): void => {
+    const now = Date.now();
+    for (const [key, hit] of synthWarm) {
+      if (now - hit.at > SYNTH_WARM_TTL_MS) synthWarm.delete(key);
+    }
+  };
+  /** 喊一声「这句先合成着」：同一句只跑一次，重复喊不重来 */
+  const warmSynth = (line: string): void => {
+    const trimmed = String(line ?? '').trim();
+    if (trimmed === '') return;
+    // 嗓子没接上就别预热：播放侧也不会合成，提前跑纯属白花 CPU
+    if (!servicesProvider('main').voice.available().ready) return;
+    pruneWarmSynth();
+    if (synthWarm.has(trimmed)) return;
+    noteLog('mouth.log', 'warm', `start chars=${trimmed.length} say=${trimmed.slice(0, 24)}`);
+    synthWarm.set(trimmed, { at: Date.now(), job: synthLine(trimmed) });
+  };
+  /** 播放侧取货：取到就从池子里拿掉（同一句只享受一次提前合成） */
+  const takeWarmSynth = (line: string): Promise<{ audio: Uint8Array; mime: string } | null> | undefined => {
+    const trimmed = String(line ?? '').trim();
+    const hit = synthWarm.get(trimmed);
+    if (hit === undefined) {
+      noteLog('mouth.log', 'warm', `miss chars=${trimmed.length} say=${trimmed.slice(0, 24)}`);
+      return undefined;
+    }
+    noteLog('mouth.log', 'warm', `hit waited=${Date.now() - hit.at}ms chars=${trimmed.length}`);
+    synthWarm.delete(trimmed);
+    return hit.job;
+  };
+
+  /**
    * 念一段话（仲裁中心内部专用）：**一句话一个气泡，按句依次冒**（哥哥 11-01）。
    *
    * 规矩：
@@ -3206,28 +3266,14 @@ export function apply(ctx: any): void {
       writeSayBubble(petId, source, image ? { text, image } : { text });
       return { ok: true };
     }
-    // 先把每句的音频**并发**合成好，再一句一句放：这样"两句之间隔 1 秒"才是真的 1 秒。
-    // 极短句（一个字）SAPI 会合成出 46 字节的空 wav（只有文件头），合成完先量大小，太小重试一次。
-    const speakChecked = async (line: string): Promise<{ audio: Uint8Array; mime: string } | null> => {
-      const attempt = async (): Promise<{ audio: Uint8Array; mime: string } | null> => {
-        try {
-          const said = await servicesProvider('main').voice.speak({ text: line });
-          if (!said || said.audio.byteLength < 2000) {
-            noteVoiceIssue(`synth-thin bytes=${said?.audio.byteLength ?? 0} say=${line.slice(0, 24)}`);
-            return null;
-          }
-          return said;
-        } catch {
-          return null;
-        }
-      };
-      return (await attempt()) ?? (await attempt());
-    };
     // 【汐儿 · 11-15 23:20】串行合成、首句优先：并发会把嗓子堵死（实测首句等了 21.7 秒）。
     // 链上第一个就是第一句，后面排着队合成；念到哪、合成到哪，不抢。
     let synthChain: Promise<unknown> = Promise.resolve();
-    const jobs = sentences.map((line) => {
-      const task = synthChain.then(() => speakChecked(line));
+    const jobs = sentences.map((line, i) => {
+      // 首句最可能已经被「提前合成」接走了：直接等它，不排到链子尾巴上
+      const warm = i === 0 ? takeWarmSynth(line) : undefined;
+      const task = warm ?? synthChain.then(() => synthLine(line));
+      // 后面的句子串在首句（哪怕是提前起跑的那次）之后，避免两句同时合成把嗓子堵住
       synthChain = task.then(
         () => undefined,
         () => undefined,
@@ -5011,11 +5057,19 @@ export function apply(ctx: any): void {
       const list = await recentMessages();
       // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
       // 【汐儿 · 11-17 第 3 批】每问一次就开一轮「想」：他再开口时，上一轮没算完的自动作废。
+      // 【汐儿 · 11-20 半流式】只预热首句：后面的句子播放时要串在首句后面合成，
+      // 提前跑既白合成一遍、又会两句同时把嗓子堵住（11-15 实测首句等 21.7 秒就是这么来的）。
+      let warmFirstUsed = false;
+      const warmFirstSentence = (line: string): void => {
+        if (warmFirstUsed) return;
+        warmFirstUsed = true;
+        warmSynth(line);
+      };
       const ask = async (sys: string) => {
         const mine = mind.begin('main', heard.level);
         try {
           return usesOwnModel(found.conf)
-            ? await generateChatViaGateway(gatewayFor(found.conf), sys, list, text, pool, undefined, mine.signal)
+            ? await generateChatViaGateway(gatewayFor(found.conf), sys, list, text, pool, undefined, mine.signal, warmFirstSentence)
             : await generateChat(ctx, sys, list, text, pool, configuredModel(found.conf, 'chatModel'));
         } finally {
           mine.end();

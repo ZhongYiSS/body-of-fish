@@ -16,6 +16,21 @@
 export const DEFAULT_MAX_SAY_PARTS = 6;
 export const MAX_SEGMENT_CHARS = 80;
 
+/**
+ * 流式攒句：把「这次新确定下来的句子」挑出来（【汐儿 · 11-20 半流式】）。
+ *
+ * - `partial` 是**到目前为止**收到的全文，`final` 表示流已经结束、不会再有新字。
+ * - 末段在 `final` 之前一律不算：它还会继续长，提前合成等于白烧一次嗓子。
+ * - `emitted` 是调用方已经拿走过的句数；语气词并句可能让句子边界后移，
+ *   这时宁可少给（多给的那句会在最终切句时对不上，预热落空，但不影响正文）。
+ */
+export function takeReadySentences(partial: string, emitted: number, final: boolean): string[] {
+  const parts = splitSentences(partial);
+  const ready = final ? parts.length : Math.max(0, parts.length - 1);
+  const from = Math.max(0, Math.floor(emitted));
+  return from < ready ? parts.slice(from, ready) : [];
+}
+
 const TERMINATORS = '。！？!?；;…\n';
 /** 一句里至少得有一个"真字"，否则这一片只是标点，丢掉（`……` 会连刷两个终止符） */
 const HAS_CONTENT = /[^\s。！？!?；;…]/;
