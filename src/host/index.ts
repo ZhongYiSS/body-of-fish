@@ -125,7 +125,7 @@ import { generateChat, generateChatViaGateway, type ChatMemoryMessage } from './
 import { audioDurationMs } from './core/audio-duration';
 import { createModelGateway, type SessionChat } from './core/create-model-gateway';
 import { handoffText, imageHandoffText } from './core/bridge-handoff';
-import { parseModelConfig, toConfigSection } from './core/model-config';
+import { fillRemoteBackends, parseModelConfig, toConfigSection } from './core/model-config';
 import { configuredModel } from './model-selection';
 import { applyMemePool, limitPool, pickMeme, readMemePool } from './memes';
 import { createWhisperPoolCache, pickFromWhisperPool, readWhisperPool } from './whisper-pool';
@@ -1114,7 +1114,9 @@ export function apply(ctx: any): void {
   })();
   /** 某条目配置对应的网关：session 有就接上，这样「走会话」才是真的能走。 */
   const gatewayWithSession = (conf: Record<string, unknown>) => {
-    const modelConfig = parseModelConfig(conf.model);
+    // 【汐儿 · 11-20】留空跟随 AI 设置：这里的 chat 也可能是「空地址 + 空模型名」，
+    // 不补的话这条支线会先撞「还没填服务地址」，而主聊天却好好的。
+    const modelConfig = fillCloudBackend(parseModelConfig(conf.model));
     return createModelGateway({ readConfig: () => modelConfig, session: sessionChat , extraHeaders: backendHeaders });
   };
   // 【本鱼改造 · 旁听吐槽】哥哥 10-30 定的六个模块里留下的那个（chatter）：
@@ -1231,13 +1233,14 @@ export function apply(ctx: any): void {
   // 只补空位：用户自己在配置文件里显式写了 baseUrl/apiKey 的，以他写的为准。
   /** 独立模式里那套「接口地址 + 自定义头」（插件模式下没有） */
   const standaloneConn = ():
-    | { baseUrl: string; apiKey: string; extraHeaders?: Record<string, string> }
+    | { baseUrl: string; model?: string; apiKey: string; extraHeaders?: Record<string, string> }
     | undefined =>
     (
       ctx.standaloneAi as
         | {
             connection?: () => {
               baseUrl: string;
+              model?: string;
               apiKey: string;
               extraHeaders?: Record<string, string>;
             };
@@ -1253,22 +1256,12 @@ export function apply(ctx: any): void {
     if (norm(baseUrl) !== norm(conn.baseUrl)) return undefined;
     return conn.extraHeaders;
   };
-  const fillCloudBackend = (config: ReturnType<typeof parseModelConfig>): ReturnType<typeof parseModelConfig> => {
-    const conn = standaloneConn();
-    if (!conn?.baseUrl) return config;
-    const one = <T extends (typeof config)['vision'] | (typeof config)['tts']>(cap: T): T => {
-      if (cap.backend.kind !== 'remote') return cap;
-      return {
-        ...cap,
-        backend: {
-          ...cap.backend,
-          baseUrl: cap.backend.baseUrl || conn.baseUrl,
-          apiKey: cap.backend.apiKey || conn.apiKey,
-        },
-      };
-    };
-    return { chat: config.chat, vision: one(config.vision), tts: one(config.tts) };
-  };
+  // 【汐儿 · 11-20 m34651】补全交给 core 的唯一实现（fillRemoteBackends）：
+  // 早先这里只补 vision/tts，chat 原样返回 —— 于是 model.chat 里那份历史快照
+  // （DeepSeek 官方地址 + 哥哥自己的 key）永远赢过「AI 设置」，改设置像没生效。
+  // 顺带补 model：识图/嗓子留空模型名时也要落到 AI 设置的模型上，否则报「还没填模型名」。
+  const fillCloudBackend = (config: ReturnType<typeof parseModelConfig>): ReturnType<typeof parseModelConfig> =>
+    fillRemoteBackends(config, standaloneConn());
   servicesProvider = (petId: string): PetServices => {
     const found = findPetInstance(readAllConfig(configPaths), petId);
     const conf = (found?.conf ?? {}) as Record<string, unknown>;
@@ -5610,7 +5603,8 @@ export function apply(ctx: any): void {
       if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
       const petId = String(url.searchParams.get('pet') ?? 'main');
       const found = findPetInstance(readAllConfig(configPaths), petId);
-      const config = parseModelConfig(found?.conf.model);
+      // 状态卡要报"实际能不能用"：补全后的配置才算数（11-20）
+      const config = fillCloudBackend(parseModelConfig(found?.conf.model));
       const gateway = createModelGateway({ readConfig: () => config, session: sessionChat , extraHeaders: backendHeaders });
       return {
         kind: 'json',
@@ -5682,7 +5676,8 @@ export function apply(ctx: any): void {
       if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
       const conf = found.conf as Record<string, unknown>;
       // 每次请求按当前配置造网关：设置页改完立刻生效，不用重启
-      const modelConfig = parseModelConfig(conf.model);
+      // 11-20：留空跟随 AI 设置 → 这里也要补，否则「试一下」说没配好、主聊天却好好的
+      const modelConfig = fillCloudBackend(parseModelConfig(conf.model));
       const services = createPetServices({
         core,
         gateway: createModelGateway({ readConfig: () => modelConfig, session: sessionChat , extraHeaders: backendHeaders }),
@@ -5939,23 +5934,9 @@ export function apply(ctx: any): void {
       if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
       // 对话后端可能选了「会话」——摘要不能走会话（那会把 DSH 又叫一遍、无递归尽头），
       // 所以这里只认自己的远端/本地模型；云端地址与 key 照旧从 AI 设置补。
-      const conn = (ctx.standaloneAi as { connection?: () => { baseUrl: string; apiKey: string } } | undefined)?.connection?.();
-      const modelConfig = parseModelConfig(found.conf.model);
-      const chatBackend = modelConfig.chat.backend;
-      const summarizeConfig =
-        chatBackend.kind === 'remote'
-          ? {
-              ...modelConfig,
-              chat: {
-                ...modelConfig.chat,
-                backend: {
-                  ...chatBackend,
-                  baseUrl: chatBackend.baseUrl || conn?.baseUrl || '',
-                  apiKey: chatBackend.apiKey || conn?.apiKey || '',
-                },
-              },
-            }
-          : modelConfig;
+      // 11-20：地址、模型名、密钥交给同一个补全口（原来只补前两个，模型名空着就报
+      // 「还没填模型名」）。chat 选了「会话」时它原样返回 —— 摘要不能走会话（会把 DSH 又叫一遍）。
+      const summarizeConfig = fillRemoteBackends(parseModelConfig(found.conf.model), standaloneConn());
       // 【汐儿 · 11-03】哥哥说摘要「有点笨」：旧提示词还是书面语，模型会照抄
       // 「2807ms」「/say-loud」「src/host/...」这类念不出来也听不懂的东西，
       // 还常把最亮的数字丢掉（实测 381 字那条，「2807ms → 37ms」整段没被选上）。
