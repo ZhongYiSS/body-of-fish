@@ -95,6 +95,9 @@ const patchSchema = z
     // 碎碎念总开关（实例级，跟 host/config.ts 的 pets[].whisperEnabled 同一个字段）：
     // 独立版现在碎碎念只抽本地池，但"要不要说"仍然是这只宠物自己的开关。
     whisperEnabled: z.boolean().optional(),
+    // 【11-20 体检 ⑦】耳朵常驻（顶层 ear.resident）：开着时 whisper 只加载一次，每句 6 秒 → 3 秒，
+    // 代价是常驻约 1.5G 内存（闲着 10 分钟自己收）。默认关。
+    earResident: z.boolean().optional(),
     // 碎碎念间隔（分钟）：写顶层 eventsRefreshSec.whisper（秒）。右键菜单与这一页改的是
     // **同一个值**——之前独立版还有一份 AI 设置里的 whisperIntervalSec，两处各说各话，
     // 改了菜单不生效（哥哥 11-01 第 4 条「有重复项」的根子就在这），现在统一到这里。
@@ -343,6 +346,7 @@ export function viewOf(config: unknown): Record<string, unknown> {
     display: (DISPLAYS as readonly string[]).includes(display) ? display : FALLBACK.display,
     // 开关口径：桌面上现在有没有这只鱼（web/both 的网页端不受影响）
     desktopVisible: display === 'desktop' || display === 'both',
+    earResident: asBool(asDict(root.ear)?.resident, false),
     corner: (CORNERS as readonly string[]).includes(corner) ? corner : FALLBACK.corner,
     marginX: asInt(position?.marginX, FALLBACK.marginX, 0, 4000),
     marginY: asInt(position?.marginY, FALLBACK.marginY, 0, 4000),
@@ -506,6 +510,11 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     pet.display = patch.desktopVisible ? (current === 'web' || current === 'both' ? 'both' : 'desktop') : current === 'both' ? 'web' : 'none';
   }
   if (patch.whisperEnabled !== undefined) pet.whisperEnabled = patch.whisperEnabled;
+  if (patch.earResident !== undefined) {
+    const ear: Dict = { ...(asDict(next.ear) ?? {}) };
+    ear.resident = patch.earResident;
+    next.ear = ear;
+  }
   // 间隔写顶层 eventsRefreshSec.whisper（秒）：与右键菜单的「碎碎念：N 分钟」同一个字段
   if (patch.whisperIntervalMin !== undefined) {
     const events: Dict = { ...(asDict(next.eventsRefreshSec) ?? {}) };

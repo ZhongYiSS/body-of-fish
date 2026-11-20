@@ -1820,6 +1820,12 @@ export function apply(ctx: any): void {
     }
   };
   /** 联网查资料的总开关：只有显式写 `search.enabled = false` 才算关（默认开） */
+  /** 耳朵常驻（配置 ear.resident；没设 = 关。菜单与设置页改的是同一个字段） */
+  const earResident = (): boolean => {
+    const found = findPetInstance(readAllConfig(configPaths), 'main');
+    const section = (found?.conf.ear ?? null) as Record<string, unknown> | null;
+    return section?.resident === true;
+  };
   const searchEnabled = (): boolean => {
     const found = findPetInstance(readAllConfig(configPaths), 'main');
     const section = (found?.conf.search ?? null) as Record<string, unknown> | null;
@@ -1906,7 +1912,8 @@ export function apply(ctx: any): void {
     gridRing.push({ at, image });
     while (gridRing.length > GRID_FRAMES) gridRing.shift();
   };
-  const maybeComposeGrid = async (): Promise<{ png: Buffer; frames: number; ms: number } | null> => {
+  // 【11-20 体检】这里出的是 JPEG，字段还叫 png 会误导后来人（也误导我自己一次）
+  const maybeComposeGrid = async (): Promise<{ image: Buffer; frames: number; ms: number } | null> => {
     const now = Date.now();
     if (gridRing.length < 3 || now - gridLastAt < 20_000) return null;
     const bin = resolvedFfmpeg();
@@ -1933,7 +1940,7 @@ export function apply(ctx: any): void {
       }
       const image = await readFile(result.out);
       gridLastAt = now;
-      return { png: image, frames: result.frames, ms: result.ms };
+      return { image, frames: result.frames, ms: result.ms };
     } catch (error) {
       debugTrace('[watch] 拼宫格出错：' + (error instanceof Error ? error.message : String(error)));
       return null;
@@ -2088,7 +2095,7 @@ export function apply(ctx: any): void {
       const grid = await maybeComposeGrid();
       gridFrames = grid === null ? 0 : grid.frames;
       gridMs = grid === null ? 0 : grid.ms;
-      const lookImage = grid === null ? png : grid.png;
+      const lookImage = grid === null ? png : grid.image;
       // 【汐儿 · 11-16 m21304】一套提示词；「查不查」交给模型自己判断（它输出 [[web_search: 词]]）
       const prompt = buildWatchPrompt({
         scene: watchScene,
@@ -4133,6 +4140,17 @@ export function apply(ctx: any): void {
         result = { ok: true, message: next ? '联网查资料开了' : '联网查资料关了' };
         break;
       }
+      // 【11-20 体检 ⑦】听常驻开关（写配置 ear.resident；听.py 每次录音前读 /services/asr）
+      case 'ear-resident-toggle': {
+        const next = !earResident();
+        updateUserConfig((raw) => {
+          const section = raw.ear !== null && typeof raw.ear === 'object' ? (raw.ear as Record<string, unknown>) : {};
+          raw.ear = { ...section, resident: next };
+        });
+        refreshPetMenu();
+        result = { ok: true, message: next ? '耳朵常驻开了（下一句起 6 秒变 3 秒）' : '耳朵常驻关了' };
+        break;
+      }
       case 'watch-stop':
         stopWatch();
         result = { ok: true };
@@ -4289,6 +4307,7 @@ export function apply(ctx: any): void {
       companionRunning: running,
       companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
       lyricRunning: lyricAgent !== null,
+      earResident: earResident(),
       // 状态那一层的「嗓子 / 眼睛」要显示当前后端（关/本地/云），读的是同一条 model 配置
       vision: backendWordOf(parseModelConfig(whisperConf.model).vision),
       voice: backendWordOf(parseModelConfig(whisperConf.model).tts),

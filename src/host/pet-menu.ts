@@ -80,6 +80,8 @@ export interface PetMenuState {
   lyricRunning: boolean;
   /** 联网查资料的总开关（默认开；只有显式关才是 false） */
   searchEnabled?: boolean;
+  /** 耳朵常驻（whisper 模型只加载一次）：配置里的 ear.resident；undefined = 没设（默认关） */
+  earResident?: boolean;
   /** 看图当前后端（眼睛那一项要显示 关/本地/云） */
   vision?: BackendWord;
   /** 声音当前后端（老的「关/本地/云」；11-17 起嗓子按四块显示，保留兼容） */
@@ -203,6 +205,9 @@ export function petMenuLabels(state: PetMenuState): string[] {
     `${STATE_PREFIX}歌词 · ${state.lyricRunning ? '开' : '关'}`,
     // 【汐儿 · 11-11 m20199】联网查资料：哥哥说放状态子菜单里、默认开
     `${STATE_PREFIX}联网查 · ${state.searchEnabled === false ? '关' : '开'}`,
+    // 【11-20 体检 ⑦】耳朵常驻原来只能改配置文件才能开，菜单里给一个开关。
+    // 开着的时候念一句「6 秒变 3 秒」不方便塞进菜单，就在设置页那条提示里写清楚。
+    `${STATE_PREFIX}听常驻 · ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
     // 接入 DSH（哥哥 11-01：状态层里要有一个「把桌宠接到 DSH」的开关）；
     // 11-01 晚改：会话一多，菜单里一条一个就翻不动了 → 只留「选会话…」（开网页选），
     // 开关标签里带上当前接的那个会话短名，一眼能看出接的是谁。
@@ -293,6 +298,7 @@ export type PetMenuAction =
   | { readonly kind: 'lyric-toggle' }
   /** 状态层第四项：联网查资料（默认开，哥哥 11-11 m20199 放状态子菜单） */
   | { readonly kind: 'search-toggle' }
+  | { readonly kind: 'ear-resident-toggle' }
   | { readonly kind: 'cycle-vision' }
   | { readonly kind: 'cycle-voice' }
   | { readonly kind: 'whisper-enable' }
@@ -322,6 +328,8 @@ const STATE_VOICE = /^状态：嗓子\s*·/;
 const STATE_VISION = /^状态：眼睛\s*·/;
 const STATE_LYRIC = /^状态：歌词\s*·/;
 const STATE_SEARCH = /^状态：联网查\s*·/;
+/** `状态：听常驻 · ✓ 开`（体检 ⑦：whisper 常驻的总开关） */
+const STATE_EAR_RESIDENT = /^状态：听常驻\s*·/;
 /** `状态：接入 · …`（两个空格容忍） */
 const STATE_DSH = /^状态：接入\s*·/;
 /** `状态：陪伴 · 开 正常` / `状态：陪伴 · 关`（11-09 改名：原「看护」） */
@@ -348,6 +356,7 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
   if (STATE_VISION.test(text)) return { kind: 'cycle-vision' };
   if (STATE_LYRIC.test(text)) return { kind: 'lyric-toggle' };
   if (STATE_SEARCH.test(text)) return { kind: 'search-toggle' };
+  if (STATE_EAR_RESIDENT.test(text)) return { kind: 'ear-resident-toggle' };
   if (STATE_WATCH.test(text)) return { kind: 'watch-toggle' };
   if (STATE_DSH.test(text)) {
     // 一条开关（`… · 关` / `… · ✓ 开（会话名）`），一条「选会话…」（开网页挑）
@@ -454,6 +463,8 @@ export function petMenuFeedback(
     case 'companion-toggle':
     case 'lyric-toggle':
     case 'search-toggle':
+    // 体检 ⑦：耳朵常驻开关，宿主会把「开了/关了」放进 message
+    case 'ear-resident-toggle':
     case 'cycle-vision':
     case 'cycle-voice':
       return result.message ?? '切换好了';

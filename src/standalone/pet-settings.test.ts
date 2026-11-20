@@ -86,6 +86,16 @@ test('whisperEnabled：默认允许，读得出也写得进（碎碎念总开关
   assert.equal((after.pets as any[])[0].whisperEnabled, false);
 });
 
+test('earResident：耳朵常驻开关（顶层 ear.resident，默认关）', () => {
+  // 没写 → 关（默认不为 3 秒延迟常驻 1.5G 内存）
+  assert.equal(viewOf({}).earResident, false);
+  assert.equal(viewOf({ ear: { resident: true } }).earResident, true);
+  // 写进去只动 resident，ear 段别的字段不许丢
+  const next = applyPatch({ ear: { resident: false, note: 'keep' } }, validatePetSettings({ earResident: true }));
+  assert.deepEqual(next.ear, { resident: true, note: 'keep' });
+  assert.equal(viewOf(next).earResident, true);
+});
+
 test('whisperIntervalMin：间隔只认 eventsRefreshSec.whisper 这一份（分钟进、秒出）', () => {
   // 没写 → 60 秒 = 1 分钟（和陪伴的节奏接壤，11-01 定）
   assert.equal(viewOf({}).whisperIntervalMin, 1);

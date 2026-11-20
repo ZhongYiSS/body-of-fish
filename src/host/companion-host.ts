@@ -54,7 +54,12 @@ export function createScreenCapture(options: ScreenCaptureOptions): ScreenCaptur
       // 识图看的那张改 JPEG（2026-11-20 m31592）：1536~1920 宽、qv4，约 320~460KB，
       // 比原来 960 宽的 PNG 又清楚又小。算指纹的小图仍是 raw（2304 字节）。
       const jpg = join(dir, `shot-${seq % 4}.jpg`);
-      const raw = join(dir, `thumb-${seq % 4}.raw`);
+      // 【11-20 体检】指纹（2304 字节的灰度小图）和给人看的截图原来混在同一层，
+      // 翻目录时一堆 .raw 看不出哪个是图。挪进 thumbs/，顺手清掉老位置留下的那 4 个。
+      const thumbDir = join(dir, 'thumbs');
+      mkdirSync(thumbDir, { recursive: true });
+      for (let i = 0; i < 4; i += 1) rmSync(join(dir, `thumb-${i}.raw`), { force: true });
+      const raw = join(thumbDir, `thumb-${seq % 4}.raw`);
       // 0.6 起截图只有 jpg（原先是 960 宽的 png）。同一个槽位写过 jpg 就把老 png 清掉，
       // 免得两次改版留下的旧格式越攒越多（哥哥 m32229：「该合并的合并」）。
       rmSync(join(dir, `shot-${seq % 4}.png`), { force: true });

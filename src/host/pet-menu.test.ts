@@ -61,7 +61,9 @@ test('标签：前缀只有状态/陪伴/碎碎念，长度与条数都在上限
   // 壳里 `menu.ts` 的 ITEMS_MAX 是 40；这里卡的是「一眼能翻完」的自家预算。
   // 11-09 晚「菜减量」：档位全部收进自定义小窗，时间不再一项一档 →
   // 状态 4 + 看一眼 3 + 陪伴 5 + 碎碎念 3 = 15 条（关停项只在开着时出现）。
-  assert.ok(running.length <= 20, `单项 owner 最多 20 条，实际 ${running.length} 条`);
+  // 【11-20 体检 ⑦】状态层多了一条「听常驻」（耳朵常驻开关，原来只能改配置文件），
+  // 关态 21 条 / 开态 23 条，仍在「一眼能翻完」的范围里（壳上限 40）。
+  assert.ok(running.length <= 24, `单项 owner 最多 24 条，实际 ${running.length} 条`);
   assert.equal(new Set(running).size, running.length, '同一 owner 内 label 必须唯一');
 });
 
@@ -76,6 +78,8 @@ test('状态二级：顺序是 嗓子/眼睛/歌词/联网查、值跟着真实�
     '状态：歌词 · 关',
     // 11-11 m20199：联网查资料（默认开）
     '状态：联网查 · 开',
+    // 11-20 体检 ⑦：耳朵常驻（whisper 只加载一次）——默认关
+    '状态：听常驻 · 关（点一下开）',
     // 11-01 新增：装插件这一项不依赖桥是否连上（新用户第一次就靠它把插件装进 DSH）
     '状态：接入 · 装插件到 DSH…',
   ]);
@@ -84,6 +88,7 @@ test('状态二级：顺序是 嗓子/眼睛/歌词/联网查、值跟着真实�
     companionRunning: true,
     companionIntervalMs: 120000,
     lyricRunning: true,
+    earResident: true,
     vision: 'local',
     voice: 'remote',
     watch: { running: true, pace: 'normal' },
@@ -93,6 +98,7 @@ test('状态二级：顺序是 嗓子/眼睛/歌词/联网查、值跟着真实�
     '状态：眼睛 · 本地',
     '状态：歌词 · 开',
     '状态：联网查 · 开',
+    '状态：听常驻 · ✓ 开（点一下关）',
     '状态：接入 · 装插件到 DSH…',
   ]);
 });

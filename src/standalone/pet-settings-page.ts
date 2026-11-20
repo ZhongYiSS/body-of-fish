@@ -128,6 +128,10 @@ export const petSettingsPage = `<!doctype html>
 <div class="pair"><label for="contextRollChars">换卷字数（800–20000，越小记得越细）</label><input id="contextRollChars" type="number" min="800" max="20000" step="100"></div>
 <div class="pair"><label for="contextCardInject">每次注入几张卡片（1–20）</label><input id="contextCardInject" type="number" min="1" max="20" step="1"></div>
 <div class="pair"><label for="mouthQueueMax">嘴边最多排几条（1–10）</label><input id="mouthQueueMax" type="number" min="1" max="10" step="1"></div>
+<fieldset><legend>耳朵（听写）</legend>
+<label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
+<p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
+</fieldset>
 <fieldset><legend>全局快捷键</legend>
 <div class="pair"><label for="earHotkey">按住说话</label><input id="earHotkey" type="text" maxlength="32" placeholder="留空 = Alt+T"></div>
 <div class="pair"><label for="peekHotkey">看一眼屏幕</label><input id="peekHotkey" type="text" maxlength="32" placeholder="留空 = Alt+G"></div>
@@ -299,7 +303,7 @@ export const petSettingsScript = `
     'voiceModel', 'voiceRefAudio', 'voicePromptText'];
   const numbers = ['size', 'marginX', 'marginY', 'fontSize', 'gravity', 'restitution', 'groundFriction',
     'throwPower', 'maxTokens'];
-  const flags = ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'enabled'];
+  const flags = ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'enabled', 'earResident'];
   // 【汐儿 · 11-17 第 5 批（三）】嗓子四块：页签切换 + 每块各存一份
   var VOICE_PICKS = ['model', 'tts', 'windows', 'edge'];
   var voicePickNow = 'model';
@@ -391,7 +395,7 @@ export const petSettingsScript = `
     for (const id of ['size', 'marginX', 'marginY', 'fontSize', 'gravity', 'restitution', 'groundFriction', 'throwPower']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
-    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce']) {
+    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'earResident']) {
       const el = get(id); if (el) el.checked = data[id] === true;
     }
     // 陪伴：四套提示词留空 = 用默认；数字原样回填；默认值留着给「恢复这一栏」
@@ -475,7 +479,7 @@ export const petSettingsScript = `
       hintX: Math.round(hintPos.x), hintY: Math.round(hintPos.y), hintSize: Number(get('hintSize').value),
       gravity: Number(get('gravity').value), restitution: Number(get('restitution').value),
       groundFriction: Number(get('groundFriction').value), throwPower: Number(get('throwPower').value),
-      ceilingBounce: get('ceilingBounce').checked, persona: get('persona').value.trim(),
+      ceilingBounce: get('ceilingBounce').checked, earResident: get('earResident').checked, persona: get('persona').value.trim(),
       visionMode: get('visionMode').value, visionEndpoint: get('visionEndpoint').value.trim(),
       visionModel: get('visionModel').value.trim(), voiceMode: get('voiceMode').value,
       visionBaseUrl: get('visionBaseUrl').value.trim(), clearVisionApiKey: get('clearVisionApiKey').checked,
