@@ -250,7 +250,7 @@ import {
   type SpeakJob,
   type SpeakPriority,
 } from './core/speak-center';
-import { applyVoicePick, nextVoicePick, pickOf, voicePickWord } from './core/voice-presets';
+import { applyVoicePick, nextVoicePick, pickOf, voicePickWord, type VoicePick } from './core/voice-presets';
 import { STYLE_RULES } from './pipeline/style';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
 import { createRegistry } from './pipeline/registry';
@@ -3953,12 +3953,8 @@ export function apply(ctx: any): void {
    * 【汐儿 · 11-17 m26051】右鍵菜单的「状态：嗓子」按四块循环：模型直连 → 本地 TTS → Windows → Edge → 回模型直连。
    * 和设置页共用 `applyVoicePick`（同一份口径），切块时别块的地址/密钥/参考音一个不丢。
    */
-  const cycleVoicePick = (): { ok: boolean; message?: string } => {
-    const found = findPetInstance(readAllConfig(configPaths), 'main');
-    const conf = (found?.conf ?? {}) as Record<string, unknown>;
-    const modelSection = conf.model;
-    const current = pickOf(conf, modelSection !== null && typeof modelSection === 'object' ? (modelSection as Record<string, unknown>).tts : undefined);
-    const next = nextVoicePick(current);
+  // 【0.6 第 4 步 补二】菜单里直接点某一块（不再只能循环），所以把「写哪一块」抽出来
+  const setVoicePick = (next: VoicePick): { ok: boolean; message?: string } => {
     updateUserConfig((raw) => {
       const applied = applyVoicePick(raw as Record<string, unknown>, next);
       raw.model = applied.model as typeof raw.model;
@@ -3967,16 +3963,23 @@ export function apply(ctx: any): void {
     return { ok: true, message: `嗓子换成「${voicePickWord(next)}」` };
   };
 
-  const cycleBackend = (capability: 'tts' | 'vision'): { ok: boolean; message?: string } => {
+  const cycleVoicePick = (): { ok: boolean; message?: string } => {
     const found = findPetInstance(readAllConfig(configPaths), 'main');
     const conf = (found?.conf ?? {}) as Record<string, unknown>;
-    const cap = capability === 'tts' ? parseModelConfig(conf.model).tts : parseModelConfig(conf.model).vision;
-    const currentWord: BackendWord = !cap.enabled
-      ? 'off'
-      : cap.backend.kind === 'local'
-        ? 'local'
-        : 'remote';
-    const next = nextBackendWord(currentWord);
+    const modelSection = conf.model;
+    const current = pickOf(
+      conf,
+      modelSection !== null && typeof modelSection === 'object'
+        ? (modelSection as Record<string, unknown>).tts
+        : undefined,
+    );
+    return setVoicePick(nextVoicePick(current));
+  };
+
+  const setBackend = (
+    capability: 'tts' | 'vision',
+    next: BackendWord,
+  ): { ok: boolean; message?: string } => {
     updateUserConfig((raw) => {
       const base = parseModelConfig(raw.model);
       const prev = capability === 'tts' ? base.tts : base.vision;
@@ -4003,6 +4006,14 @@ export function apply(ctx: any): void {
     });
     const name = capability === 'tts' ? '嗓子' : '眼睛';
     return { ok: true, message: `${name}切换为${modeWord(next)}` };
+  };
+
+  const cycleBackend = (capability: 'tts' | 'vision'): { ok: boolean; message?: string } => {
+    const found = findPetInstance(readAllConfig(configPaths), 'main');
+    const conf = (found?.conf ?? {}) as Record<string, unknown>;
+    const cap = capability === 'tts' ? parseModelConfig(conf.model).tts : parseModelConfig(conf.model).vision;
+    const currentWord: BackendWord = !cap.enabled ? 'off' : cap.backend.kind === 'local' ? 'local' : 'remote';
+    return setBackend(capability, nextBackendWord(currentWord));
   };
 
   const runPetMenuAction = async (label: string): Promise<void> => {
@@ -4200,6 +4211,13 @@ export function apply(ctx: any): void {
         break;
       case 'cycle-vision':
         result = cycleBackend('vision');
+        break;
+      // 【0.6 第 4 步 补二】三级菜单里直接点某一档
+      case 'voice-set':
+        result = setVoicePick(action.pick);
+        break;
+      case 'vision-set':
+        result = setBackend('vision', action.word);
         break;
       case 'lyric-start':
         result = startLyric();

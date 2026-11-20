@@ -227,41 +227,46 @@ export function petMenuLabels(state: PetMenuState): string[] {
         ]
       : []),
   ];
-  // 【0.6 第 4 步 · 哥哥 m31061】「取景」改名「看」，并把「看一眼」整组和「看图模型」搬进来：
-  //   看 = 取不走样的三档取景 + 一眼看的常驻开关 + 看图模型（原来散在「状态：眼睛」里）。
-  //   一级「看一眼」因此消失，壳要按「看」找这一层（sprite.js 的 takeBranch）。
-  // 陪伴的取景模式（下面「陪伴」层也用同一份，先提到这里声明）
+  // 【0.6 第 4 步 补二 · 哥哥 m33196】看 / 听 都是三层：
+  //   一级标题带状态（一眼看开没开 / 耳朵常驻开没开），二级是分组，三级才是具体选项。
+  //   壳的菜单树改成按冒号递归（shared-core.js 的 buildPetMenuTree），三级才摆得开。
   const watchModeNow: WatchMode = state.watch?.mode ?? 'auto';
-  // 【0.6 第 4 步 补 · 哥哥 m33124】三档不再各占一行，收成一条「点一下换下一个」：
-  //   全屏 → 自动 → 窗口 → 全屏；当前档写在后面，一眼能看到点完会变什么。
-  labels.push(`${LOOK_PREFIX}取景 · ✓ ${watchModeWord(watchModeNow)}`);
-  // 记录目录归「看」：它记录的就是按这套取景看到的东西
-  labels.push(`${LOOK_PREFIX}看他看到的（记录目录）…`);
-  // 看图模型：同样收成一条，关 → 本地 → 云 → 关
-  labels.push(`${LOOK_PREFIX}看图 · ✓ ${modeWord(state.vision)}`);
-  // 一眼看的常驻开关（原「看一眼 · 开 N 分钟」整组）：
-  //   关着也把配的间隔写在一级里，不用进去才知道设的是 2 分钟还是 30 秒。
   const lookTier = shortTier(state.companionIntervalMs);
+  const lookHead = `${LOOK_PREFIX.slice(0, -1)} · 一眼看 ${state.companionRunning ? '开' : '关'}`;
+  const lookBranch = `${lookHead}：`;
+  // 取景 / 看图 / 嗓子 都是「分组标题带当前值，点具体那项就直接换成它」
+  labels.push(`${lookBranch}取景 · ✓ ${watchModeWord(watchModeNow)}：全屏`);
+  labels.push(`${lookBranch}取景 · ✓ ${watchModeWord(watchModeNow)}：自动`);
+  labels.push(`${lookBranch}取景 · ✓ ${watchModeWord(watchModeNow)}：窗口`);
+  labels.push(`${lookBranch}看图 · ✓ ${modeWord(state.vision)}：关`);
+  labels.push(`${lookBranch}看图 · ✓ ${modeWord(state.vision)}：本地`);
+  labels.push(`${lookBranch}看图 · ✓ ${modeWord(state.vision)}：云`);
+  // 一眼看单独成组：开关 / 现在看一眼 / 自定义时间（关着也把配的间隔写在标题里）
   const lookState = state.companionRunning
-    ? `常驻 · ✓ 开着（${lookTier}）`
+    ? `✓ 开着（${lookTier}）`
     : state.companionIntervalMs > 0
-      ? `常驻 · 关（${lookTier}，点一下开）`
-      : '常驻 · 关（点一下开）';
-  labels.push(`${LOOK_PREFIX}${lookState}`);
-  labels.push(`${LOOK_PREFIX}常驻 · 现在看一眼`);
-  labels.push(`${LOOK_PREFIX}常驻 · 自定义时间…`);
+      ? `关（${lookTier}，点一下开）`
+      : '关（点一下开）';
+  labels.push(`${lookBranch}一眼看：${lookState}`);
+  labels.push(`${lookBranch}一眼看：现在看一眼`);
+  labels.push(`${lookBranch}一眼看：自定义时间…`);
+  // 记录目录归「看」：它记的就是按这套取景看到的东西
+  labels.push(`${lookBranch}看记录目录（打开）…`);
 
-  // 【0.6 第 4 步】「听」层：耳朵常驻 + 听写模型 + 歌词，全是跟「听」有关的东西。
-  //   歌词在这台机器上只有开关（lyric-agent 没有间隔设置，别在菜单里摆一个点不动的假项）。
-  // 嗓子（本地 / 云 / 关）从状态层搬进来：点一下在 关 → 本地 → 云 → 关 之间循环
+  // 【0.6 第 4 步】「听」层：嗓子 + 耳朵常驻 + 听写模型 + 歌词。
+  //   歌词只有开关（lyric-agent 没有间隔参数，不摆点不动的假项）。
+  const hearHead = `${HEAR_PREFIX.slice(0, -1)} · 耳朵常驻 ${state.earResident === true ? '开' : '关'}`;
+  const hearBranch = `${hearHead}：`;
+  const voiceNow = state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick);
+  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：模型直连`);
+  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：本地 TTS`);
+  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：Windows`);
+  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：Edge`);
   labels.push(
-    `${HEAR_PREFIX}嗓子 · ✓ ${state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick)}`,
+    `${hearBranch}耳朵常驻 ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
   );
-  labels.push(
-    `${HEAR_PREFIX}耳朵常驻 · ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
-  );
-  labels.push(`${HEAR_PREFIX}听写模型 · medium`);
-  labels.push(`${HEAR_PREFIX}歌词 · ${state.lyricRunning ? '✓ 开（点一下关）' : '关（点一下开）'}`);
+  labels.push(`${hearBranch}听写模型 · medium`);
+  labels.push(`${hearBranch}歌词 ${state.lyricRunning ? '✓ 开（点一下关）' : '关（点一下开）'}`);
   // 陪伴那一层（11-09）：三档节奏 + 出声 + 开关（标题带状态，开关在分支第一项）。
   // 同上：关着也要看见当前档位（哥哥 11-09 晚 m16273）
   // 【汐儿 · 11-11 m19216】哥哥要的头是「陪伴 · 游戏/视频 · 开/关（正常/密）」——
@@ -331,6 +336,10 @@ export type PetMenuAction =
   | { readonly kind: 'watch-voice-toggle' }
   /** 三个模式：自动检测 / 游戏 / 视频（哥哥 11-11 m19041） */
   | { readonly kind: 'watch-mode'; readonly mode: WatchMode }
+  /** 【0.6 第 4 步 补二】直接选嗓子那块（模型直连 / 本地 TTS / Windows / Edge） */
+  | { readonly kind: 'voice-set'; readonly pick: VoicePick }
+  /** 【0.6 第 4 步 补二】直接选看图后端（关 / 本地 / 云） */
+  | { readonly kind: 'vision-set'; readonly word: BackendWord }
   /** 【0.6 第 4 步 补】取景一条循环：全屏 → 自动 → 窗口 → 全屏 */
   | { readonly kind: 'watch-mode-cycle' }
   /** 打开陪伴现场记录（jsonl + 拼图），哥哥 11-09 晚要看「她到底看了什么」 */
@@ -367,7 +376,9 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
   // 【汐儿 · 11-10 m17982】这一层改名「游戏陪伴」，解析时统一切回「陪伴」，老标签继续认
   const text = raw
     .replace(/^游戏陪伴\s*·[^：]*：/u, '陪伴：')
-    .replace(/^(看一眼|陪伴)\s*·[^：]*：/u, '$1：');
+    .replace(/^(看一眼|陪伴)\s*·[^：]*：/u, '$1：')
+    // 【0.6 第 4 步 补二】看 / 听 的一级标题也带状态（`看 · 一眼看 开：…`），同样的剥法
+    .replace(/^(看|听)\s*·[^：]*：/u, '$1：');
   if (STATE_COMPANION.test(text)) return { kind: 'companion-toggle' };
   if (STATE_VOICE.test(text)) return { kind: 'cycle-voice' };
   if (STATE_VISION.test(text)) return { kind: 'cycle-vision' };
@@ -408,33 +419,59 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
     return { kind: 'watch-voice-toggle' };
   }
   if (text === '陪伴：看他看到的（记录目录）…') return { kind: 'watch-open-log' };
-  // 【0.6 第 4 步】「看」层：取景三档 / 记录目录 / 看图模型 / 一眼看常驻
+  // 【0.6 第 4 步 补二】「看」层三层：`看 · 一眼看 开：取景 · ✓ 自动：全屏`
   if (text.startsWith(LOOK_PREFIX)) {
-    const rest = text.slice(LOOK_PREFIX.length).replace(/^✓\s*/u, '').trim();
-    // 取景：一条循环（0.6 第 4 步 补），旧的三档标签继续认
-    if (rest.startsWith('取景')) return { kind: 'watch-mode-cycle' };
-    if (rest === '全屏') return { kind: 'watch-mode', mode: 'full' };
-    if (rest === '自动') return { kind: 'watch-mode', mode: 'auto' };
-    if (rest === '窗口') return { kind: 'watch-mode', mode: 'window' };
-    if (rest.startsWith('看他看到的')) return { kind: 'watch-open-log' };
-    // 看图模型：点任意一档都往下循环（和状态层原来那条一致：关 → 本地 → 云 → 关）
-    if (rest.startsWith('看图')) return { kind: 'cycle-vision' };
-    if (rest.startsWith('常驻')) {
-      const tail = rest.slice('常驻'.length).replace(/^\s*·\s*/u, '').trim();
+    const [group, pick = ''] = text
+      .slice(LOOK_PREFIX.length)
+      .split('：')
+      .map((part) => part.trim());
+    const head = group ?? '';
+    if (head.startsWith('取景')) {
+      const word = pick.replace(/^✓\s*/u, '').trim();
+      if (word === '全屏') return { kind: 'watch-mode', mode: 'full' };
+      if (word === '自动') return { kind: 'watch-mode', mode: 'auto' };
+      if (word === '窗口') return { kind: 'watch-mode', mode: 'window' };
+      return { kind: 'watch-mode-cycle' };
+    }
+    if (head.startsWith('看图')) {
+      const word = pick.replace(/^✓\s*/u, '').trim();
+      if (word === '关') return { kind: 'vision-set', word: 'off' };
+      if (word === '本地') return { kind: 'vision-set', word: 'local' };
+      if (word === '云') return { kind: 'vision-set', word: 'remote' };
+      return { kind: 'cycle-vision' };
+    }
+    if (head.startsWith('一眼看')) {
+      const tail = pick.replace(/^✓\s*/u, '').trim();
       if (tail.startsWith('现在看一眼')) return { kind: 'look' };
       if (tail.startsWith('自定义')) return { kind: 'companion-custom' };
-      if (tail.startsWith('✓') || tail.startsWith('开着')) return { kind: 'companion-stop' };
+      if (tail.startsWith('开着')) return { kind: 'companion-stop' };
       return { kind: 'companion-toggle' };
     }
+    if (head.startsWith('看记录目录') || head.startsWith('看他看到的')) return { kind: 'watch-open-log' };
+    // 0.6 第 4 步 那一版的两层标签继续认，免得壳还拿着旧标签
+    const rest = head.replace(/^✓\s*/u, '').trim();
+    if (rest.startsWith('取景')) return { kind: 'watch-mode-cycle' };
+    if (rest.startsWith('看图')) return { kind: 'cycle-vision' };
     return null;
   }
-  // 【0.6 第 4 步】「听」层
+  // 【0.6 第 4 步】「听」层三层：`听 · 耳朵常驻 开：嗓子 · ✓ Edge：Edge`
   if (text.startsWith(HEAR_PREFIX)) {
-    const rest = text.slice(HEAR_PREFIX.length).replace(/^✓\s*/u, '').trim();
-    if (rest.startsWith('嗓子')) return { kind: 'cycle-voice' };
-    if (rest.startsWith('耳朵常驻')) return { kind: 'ear-resident-toggle' };
-    if (rest.startsWith('听写模型')) return { kind: 'asr-model' };
-    if (rest.startsWith('歌词')) return { kind: 'lyric-toggle' };
+    const [group, pick = ''] = text
+      .slice(HEAR_PREFIX.length)
+      .split('：')
+      .map((part) => part.trim());
+    const head = group ?? '';
+    if (head.startsWith('嗓子')) {
+      const word = pick.replace(/^✓\s*/u, '').trim();
+      if (word === '模型直连') return { kind: 'voice-set', pick: 'model' };
+      if (word === '本地 TTS' || word === '本地') return { kind: 'voice-set', pick: 'tts' };
+      if (word === 'Windows') return { kind: 'voice-set', pick: 'windows' };
+      if (word === 'Edge') return { kind: 'voice-set', pick: 'edge' };
+      return { kind: 'cycle-voice' };
+    }
+    if (head.startsWith('耳朵常驻')) return { kind: 'ear-resident-toggle' };
+    if (head.startsWith('听写模型')) return { kind: 'asr-model' };
+    if (head.startsWith('歌词')) return { kind: 'lyric-toggle' };
     return null;
   }
   // 旧版「取景：」还认（壳里可能残留旧标签）
@@ -513,6 +550,8 @@ export function petMenuFeedback(
     case 'ear-resident-toggle':
     case 'asr-model':
     case 'watch-mode-cycle':
+    case 'voice-set':
+    case 'vision-set':
     case 'cycle-vision':
     case 'cycle-voice':
       return result.message ?? '切换好了';
