@@ -93,3 +93,27 @@ test('记忆怎么用：三条规矩一句话都不许少，而且真的拼进�
   assert.ok(code.includes('lines.push(MEMORY_USAGE_RULES)'), 'memoryBlockFor 没拼记忆用法');
   assert.ok(!code.includes('（下面是背景，不是他现在说的话；知道就行，别照念。）'), '旧的那句还留着');
 });
+
+test('说一句：带记忆块，但不和 sayOncePrompt 重复喂卷', () => {
+  const start = code.indexOf('const sayOnceText');
+  const end = code.indexOf('const speakOnce');
+  assert.ok(start > 0 && end > start, '找不到 sayOnceText 区段');
+  const region = code.slice(start, end);
+  // ① 记忆块必须在（摘要 / 最近 12 条 / 想说没说 / 记着的事 / 记忆怎么用）
+  assert.ok(region.includes("memoryBlockFor('说一句')"), '说一句没拼记忆块');
+  // ② 卷只能喂一次：sayOncePrompt 不再拿摘要和最近几句（否则 system 和 prompt 各一份，模型当成两件事）
+  assert.ok(region.includes("sayOncePrompt({ nowMs, summary: '', recent: [], recentSaid: recentSays })"), 'sayOncePrompt 还在喂卷，会和记忆块重复');
+  // ③ 人设、规矩、缘由、这轮为什么开口 一样不许少
+  assert.ok(region.includes('petSystemPrompt(found)'), '说一句漏了人设');
+  assert.ok(region.includes('STYLE_RULES'), '说一句漏了说话规矩');
+  assert.ok(region.includes("reasonBlock({ kind: 'say'"), '说一句漏了缘由块');
+  assert.ok(region.includes('contextBlock(live.line)'), '说一句漏了「他这会儿」');
+});
+
+test('请求头只挂在 gatewayFor 上，且只在 baseUrl 对得上时才带', () => {
+  // 自带模型这条路必须走 gatewayFor（extraHeaders 在它里面挂）
+  assert.ok(code.includes('generateChatViaGateway(gatewayFor(found.conf)'), '自带模型没走 gatewayFor，请求头会丢');
+  const start = code.indexOf('const backendHeaders');
+  const region = code.slice(start, start + 600);
+  assert.ok(region.includes('if (norm(baseUrl) !== norm(conn.baseUrl)) return undefined;'), 'backendHeaders 没按 baseUrl 兜住，附件头会漏给别家');
+});

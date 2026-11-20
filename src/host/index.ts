@@ -3824,19 +3824,18 @@ export function apply(ctx: any): void {
     const found = findPetInstance(readAllConfig(configPaths), 'main');
     if (found) {
       try {
-        const context = await sessionStore.context(6);
-        const prompt = sayOncePrompt({
-          nowMs,
-          summary: context.summary,
-          recent: context.turns,
-          recentSaid: recentSays,
-        });
+        // 【11-20 m34508】说一句也带记忆块：摘要 / 最近 12 条 / 想说没说 / 记着的事 / 记忆怎么用。
+        // 卷的内容全交给 memoryBlockFor，sayOncePrompt 只留「点了一下说一句」的指令和去重——
+        // 两边都给的话，摘要和最近几句会在 system 和 prompt 里各出现一次，模型容易当成两件事说。
+        const prompt = sayOncePrompt({ nowMs, summary: '', recent: [], recentSaid: recentSays });
         const live = await liveContext();
+        const memory = await memoryBlockFor('说一句');
         const system =
           petSystemPrompt(found) +
           '\n\n' +
           STYLE_RULES +
           '\n\n' +
+          memory +
           reasonBlock({ kind: 'say', idleMs: lastIdleMs }) +
           contextBlock(live.line);
         const ask = usesOwnModel(found.conf)
