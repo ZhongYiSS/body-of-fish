@@ -232,6 +232,7 @@ import { createSubtitleBook } from './bili-subtitle';
 import { createStoryCache } from './bili-story';
 import { createSearchRunner, failedNote, parseToolCall, SEARCH_TOOL_HINT } from './chat-search';
 import { pruneDir } from './retention';
+import { dataLayout, migrateLayoutSync } from './layout';
 import { readTailLines } from './log-tail';
 import { looksLikeEcho } from './memory-echo';
 import { createVoicePlayer } from './core/voice-player';
@@ -523,6 +524,10 @@ export function apply(ctx: any): void {
   // 用户数据根：配置与用户素材统一收敛于此（扩展包按 <插件id> 各自建目录）
   const dshHome = resolveDshHome();
   const userRoot = dataDirIn(dshHome);
+  // 【汐儿 · 11-20 m32061】数据目录换新布局：老结构（companion-shots / logs\陪伴 / 空的 陪伴\）
+  // 在启动时搬一次，搬完写 layout.json 做标记。之后所有路径都从 dataLayout() 取。
+  const layout = dataLayout(userRoot);
+  migrateLayoutSync(userRoot, (line) => console.log(line));
   /**
    * 屏幕流水（`memory/screens/<日期>.jsonl`）：和「说了什么」分家，只做注入、不进对话历史。
    *
@@ -1276,7 +1281,7 @@ export function apply(ctx: any): void {
   // 截两次屏是**故意的**：小图算指纹（2304 字节，快且省内存），整图给识图看（能看清字）。
   const screenCapture = createScreenCapture({
     ffmpegPath: resolvedFfmpeg(),
-    dir: join(userRoot, 'companion-shots'),
+    dir: layout.lookShots,
   });
   let companion: CompanionHandle | null = null;
   /** 陪伴当前实际用的间隔（菜单要据此打 ✓）；跑着时才有意义 */
@@ -1811,12 +1816,12 @@ export function apply(ctx: any): void {
     return section?.enabled !== false;
   };
   const searchRunner = createSearchRunner();
-  const watchSceneDir = join(userRoot, '陪伴');
+  const watchSceneDir = layout.watchNotes;
   const watchScenePath = join(watchSceneDir, 'scene.json');
   // 【汐儿 · 11-11 m20008】视频模式改成「单张图 + 整片剧情梗概」：
   // 字幕落 `陪伴\字幕`，压好的梗概落 `陪伴\剧情`（哥哥要求分好类、定时删）。
-  const storySubtitleDir = join(watchSceneDir, '字幕');
-  const storyTextDir = join(watchSceneDir, '剧情');
+  const storySubtitleDir = layout.watchSubtitles;
+  const storyTextDir = layout.watchStory;
   /** 视频、网页模式只要单张（宫格太慢）；游戏维持单帧 + 六宫格 */
   const storyCache = createStoryCache({
     subtitleDir: storySubtitleDir,
@@ -1878,8 +1883,8 @@ export function apply(ctx: any): void {
   /** 哥哥 11-09 晚 m16399：「我得看看笔记和上下文的记录，还有识图到底看了些什么」。
    *  所以每次陪伴出图都留档：${userRoot}/logs/陪伴/YYYY-MM-DD.jsonl 一行 + sheets/ 里一张 PNG。
    *  写失败只丢记录，绝不影响看护本身。 */
-  const watchLogDir = join(userRoot, 'logs', '陪伴');
-  const watchSheetDir = join(watchLogDir, 'sheets');
+  const watchLogDir = layout.watchNotes;
+  const watchSheetDir = layout.watchShots;
   /* 【汐儿 · 11-19 m30766/m30770】陪伴攒宫格：环形缓冲留最近 6 帧（每张 ~150KB），
    * 攒够 3 张、且离上次拼图超过 20 秒才拼一张 3×2 —— 拼一次 ~0.4 秒，别每张都拼。
    * 手动「看一眼」走 lookOnce，不走这里，保持单张（哥哥定的）。 */
@@ -1950,13 +1955,13 @@ export function apply(ctx: any): void {
       return '';
     }
   };
-  /** 哥哥 11-09 晚 m16721「留一天吧」；11-16 体检补上总量上限：一天真能攒到 279MB / 235 张。
+  /** 哥哥 11-09 晚 m16721 说留一天；11-20 m32088 改成「别留太多」→ 3 天 / 150MB（原来是 1 天 / 200MB）。
    *  规则在 ./retention（先按 24 小时、再按 200MB，从最老的删，永远留最新 20 张）。 */
   const pruneWatchSheets = async (): Promise<void> => {
     await pruneDir(watchSheetDir, {
       now: Date.now(),
-      keepDays: 1,
-      maxBytes: 200 * 1024 * 1024,
+      keepDays: 3,
+      maxBytes: 150 * 1024 * 1024,
       ext: '.png',
       log: (line) => console.log(line),
     });
@@ -4075,14 +4080,14 @@ export function apply(ctx: any): void {
       case 'watch-open-log': {
         void mkdir(watchLogDir, { recursive: true })
           .then(() => {
-            spawn('cmd.exe', ['/c', 'start', '', watchLogDir], {
+            spawn('cmd.exe', ['/c', 'start', '', layout.watchShots], {
               detached: true,
               stdio: 'ignore',
               windowsHide: true,
             }).unref();
           })
           .catch(() => {});
-        result = { ok: true, message: '记录在 logs\\陪伴' };
+        result = { ok: true, message: '记录在 shots\\watch' };
         break;
       }
       // 哥哥 11-11 m19041：三个模式（自动检测 / 游戏 / 视频）。写进配置，下一张图就按新规则走，
@@ -5343,7 +5348,7 @@ export function apply(ctx: any): void {
       if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
       const now = new Date();
       const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const file = join(userRoot, 'logs', '陪伴', `${day}.jsonl`);
+      const file = join(layout.watchNotes, `${day}.jsonl`);
       try {
         // 只读尾部 20 行：陪伴开一整天，当天的 jsonl 可以很长，没必要整份进内存。
         const lines = await readTailLines(file, 20);

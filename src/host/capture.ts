@@ -256,7 +256,7 @@ export async function captureGray(options: CaptureGrayOptions): Promise<number> 
 /**
  * 整屏 JPEG 直接写文件（**识图看的那张**：陪伴/一眼看都走它）。
  *
- * 为什么是文件：`eyes.look()` 吃路径，图还会留在 `companion-shots/` 里方便回看。
+ * 为什么是文件：`eyes.look()` 吃路径，图还会留在 `shots/look/` 里方便回看。
  * 宽度缺省按屏幕宽现算（窄屏原样 / 普通屏 1536 / 宽屏 1920，见 stillScaleExpression）。
  */
 export async function captureJpegFile(options: CaptureJpegOptions & { file: string }): Promise<number> {
