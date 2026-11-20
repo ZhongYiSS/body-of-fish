@@ -20,7 +20,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 
 import { cropFrame } from './screen-crop';
-import { capturePng, STILL_WIDTH } from './capture';
+import { captureJpeg } from './capture';
 import { ddaInput, ddaVf, fitInside } from './capture-source';
 import { hasDdagrab, resolvedFfmpeg } from './capture';
 
@@ -515,13 +515,14 @@ export function boxDownsample(
 }
 
 /**
- * 临时抓一张「最近那一帧」的整屏 PNG（宽度 1536，高按比例）—— 回看细节用（哥哥 m18222）。
+ * 临时抓一张「最近那一帧」的整屏 JPEG—— 回看细节用（哥哥 m18222）。
  * 她看出屏幕上有事、又看不清具体名字/数字时，拿这张单张大图再问一次。
  *
  * 【11-19 截屏收口】进程收在 `capture.ts`：超时、收字节、杀进程只有一份实现。
+ * 【11-20 m31592】改出 JPEG：这张图只送识图、不落盘，320KB 比 2MB 传得快五倍。
  */
-export function grabStillPng(ffmpegPath?: string): Promise<Buffer> {
-  return capturePng({ ...(ffmpegPath === undefined ? {} : { ffmpegPath }), width: STILL_WIDTH });
+export function grabStill(ffmpegPath?: string): Promise<Buffer> {
+  return captureJpeg({ ...(ffmpegPath === undefined ? {} : { ffmpegPath }) });
 }
 
 // ---------------------------------------------------------------- 引擎
@@ -873,25 +874,30 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       shotAtMs: startedAt + at * 1000,
     };
     const mine = generation;
-    void encodePng(raw, width, height).then((png) => {
+    void encodeJpeg(raw, width, height).then((image) => {
       if (mine !== generation) return;
       delivered = index;
       lastDeliverAt = Date.now();
       log(`[watch] 出图 #${index} ${reason} t=${at.toFixed(2)}s score=${meta.score} ${cropped ? '裁剪' : '整屏'}`);
-      return options.onSheet(png, meta);
+      return options.onSheet(image, meta);
     }).catch((error: unknown) => {
       log(`[watch] 出图失败：${error instanceof Error ? error.message : String(error)}`);
     });
   }
 
-  /** 原始帧 → PNG 字节（交给识图；ffmpeg 编码只要几十毫秒） */
-  function encodePng(raw: Buffer, width: number, height: number): Promise<Buffer> {
+  /**
+   * 原始帧 → JPEG 字节（交给识图；ffmpeg 编码几十毫秒）。
+   * 用 yuvj420p 所以要偶数边：多挂一个 crop 取偶数，省得窗口尺寸是奇数时编码直接报错。
+   */
+  function encodeJpeg(raw: Buffer, width: number, height: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const bin = options.ffmpegPath || resolvedFfmpeg();
       const ff = spawn(bin, [
         '-hide_banner', '-loglevel', 'error',
         '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`,
-        '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+        '-i', 'pipe:0', '-frames:v', '1',
+        '-vf', 'crop=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '4', 'pipe:1',
       ]);
       const chunks: Buffer[] = [];
       let err = '';
@@ -905,7 +911,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       const timer = setTimeout(() => {
         settle(() => {
           try { ff.kill(); } catch { /* 已经退了 */ }
-          reject(new Error('png 编码超时'));
+          reject(new Error('jpeg 编码超时'));
         });
       }, FFMPEG_TIMEOUT_MS);
       ff.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -914,7 +920,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       ff.on('close', (code) => {
         settle(() => {
           if (code === 0 && chunks.length > 0) resolve(Buffer.concat(chunks));
-          else reject(new Error(err.trim() || `png 编码退出 ${code}`));
+          else reject(new Error(err.trim() || `jpeg 编码退出 ${code}`));
         });
       });
       ff.stdin.end(raw);

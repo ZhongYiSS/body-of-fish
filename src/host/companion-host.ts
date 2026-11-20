@@ -15,7 +15,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { captureGray, capturePngFile } from './capture';
+import { captureGray, captureJpegFile } from './capture';
 import { THUMB_BYTES } from './companion';
 
 export interface ScreenCapture {
@@ -30,7 +30,7 @@ export interface ScreenCaptureOptions {
   ffmpegPath?: string;
   /** 工作目录（临时图存这里，退出不清也无所谓，覆盖写） */
   dir: string;
-  /** 全屏截图的宽度（高度按 16:9 算给 ffmpeg，实际按屏幕比例裁切） */
+  /** 全屏截图的宽度；不传就按屏幕宽现算（1536 / 宽屏 1920），高度按比例 */
   width?: number;
 }
 
@@ -43,7 +43,7 @@ export interface ScreenCaptureOptions {
 export function createScreenCapture(options: ScreenCaptureOptions): ScreenCapture {
   const ffmpeg = options.ffmpegPath?.trim() || 'ffmpeg';
   const dir = options.dir;
-  const width = options.width ?? 960;
+  const width = options.width;
   let shot: string | undefined;
   let seq = 0;
 
@@ -51,14 +51,16 @@ export function createScreenCapture(options: ScreenCaptureOptions): ScreenCaptur
     async capture(): Promise<Uint8Array> {
       mkdirSync(dir, { recursive: true });
       seq += 1;
-      const png = join(dir, `shot-${seq % 4}.png`);
+      // 识图看的那张改 JPEG（2026-11-20 m31592）：1536~1920 宽、qv4，约 320~460KB，
+      // 比原来 960 宽的 PNG 又清楚又小。算指纹的小图仍是 raw（2304 字节）。
+      const jpg = join(dir, `shot-${seq % 4}.jpg`);
       const raw = join(dir, `thumb-${seq % 4}.raw`);
       // 两个进程并发：一个出能看的整图，一个出算指纹的小图（都走 capture.ts，超时一致）
       await Promise.all([
-        capturePngFile({ ffmpegPath: ffmpeg, file: png, width }),
+        captureJpegFile({ ffmpegPath: ffmpeg, file: jpg, ...(width === undefined ? {} : { width }) }),
         captureGray({ ffmpegPath: ffmpeg, file: raw }),
       ]);
-      shot = png;
+      shot = jpg;
       const bytes = readFileSync(raw);
       if (bytes.byteLength < THUMB_BYTES) {
         throw new Error(`截图太小：${bytes.byteLength} 字节（期望 ${THUMB_BYTES}）`);

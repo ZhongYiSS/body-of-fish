@@ -98,6 +98,28 @@ export interface CompatMessage {
   content: string | CompatContentPart[];
 }
 
+/**
+ * 按魔数认图格式（PNG / JPEG / GIF / WEBP）。
+ *
+ * 为什么要它：0.6 起识图改送 JPEG，但调用链里没有一处传 mime，
+ * 以前全靠默认 'image/png'——真送 JPEG 时 data URL 会写错格式，有的端点会直接拒。
+ * 认不出来就按 PNG（我们只会出这两样）。
+ */
+export function sniffImageMime(bytes: Uint8Array): string {
+  const b = bytes;
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 3 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
+  if (
+    b.length >= 12 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return 'image/png';
+}
+
 /** 把字节 + mime 包成 data URL（识图走这条；不落盘、不外传）。 */
 export function toDataUrl(bytes: Uint8Array, mime = 'image/png'): string {
   return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
@@ -326,7 +348,7 @@ export async function compatVision(
       role: 'user',
       content: [
         { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: toDataUrl(imageBytes, options.mime) } },
+        { type: 'image_url', image_url: { url: toDataUrl(imageBytes, options.mime ?? sniffImageMime(imageBytes)) } },
       ],
     },
   ];
@@ -337,7 +359,11 @@ export async function compatVision(
    * 读出来的内容反而更干净（「Codex CLI / WSL / 窗口标题」）。看图不需要长篇推理。
    * 有些 OpenAI 兼容端点不认这个字段（400），那就去掉再试一次——宁可多 200ms，也不能因为参数被拒就不识图。
    */
-  const body = { model: backend.model, messages, temperature: 0.8, stream: false };
+  /**
+   * max_tokens 是给「看图说话」的长尾兜底：正常情况下她只回一两句，
+   * 但端点偶尔会一直往下写，卡住整轮（哥哥说的「看一眼半天不吭声」）。800 够说三五句。
+   */
+  const body = { model: backend.model, messages, temperature: 0.8, stream: false, max_tokens: 800 };
   if (options.onDelta) {
     /**
      * 【11-16 体检】流式中途断了**不能整段重来**：前面已经吐出去的字收不回来，

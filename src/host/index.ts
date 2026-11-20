@@ -204,7 +204,7 @@ import {
   WATCH_FALLBACK_MS as WATCH_FALLBACK_MS_SHARED,
   WATCH_MIN_GAP_MS as WATCH_MIN_GAP_MS_SHARED,
   WATCH_NOTES_MS as WATCH_NOTES_MS_SHARED,
-  grabStillPng,
+  grabStill,
   type WatchHandle,
   type WatchPace,
   type WatchSheetMeta,
@@ -523,6 +523,14 @@ export function apply(ctx: any): void {
   // 用户数据根：配置与用户素材统一收敛于此（扩展包按 <插件id> 各自建目录）
   const dshHome = resolveDshHome();
   const userRoot = dataDirIn(dshHome);
+  /**
+   * 屏幕流水（`memory/screens/<日期>.jsonl`）：和「说了什么」分家，只做注入、不进对话历史。
+   *
+   * 为什么声明在这里：下面的 `ctx.effect` 一注册就**当场执行**（清理定时器那一段会 prune 它），
+   * 声明要是写在使用点后面，启动就会 `Cannot access 'screensDir' before initialization`
+   * ——2026-11-20 实测踩到（独立模式日志「初始化某项失败（已跳过）」），别挪回去。
+   */
+  const screensDir = join(userRoot, 'memory', 'screens');
 
   /**
    * 把安装包里带的桥插件装进 DSH（哥哥 11-02 方案 A：包里带插件 + 一键装）。
@@ -1876,11 +1884,11 @@ export function apply(ctx: any): void {
    * 攒够 3 张、且离上次拼图超过 20 秒才拼一张 3×2 —— 拼一次 ~0.4 秒，别每张都拼。
    * 手动「看一眼」走 lookOnce，不走这里，保持单张（哥哥定的）。 */
   const gridDir = join(watchSheetDir, 'grid');
-  const gridRing: { at: number; png: Buffer }[] = [];
+  const gridRing: { at: number; image: Buffer }[] = [];
   let gridLastAt = 0;
   let watchTimeline: TimelineEntry[] = [];
-  const rememberGridFrame = (png: Buffer, at: number): void => {
-    gridRing.push({ at, png });
+  const rememberGridFrame = (image: Buffer, at: number): void => {
+    gridRing.push({ at, image });
     while (gridRing.length > GRID_FRAMES) gridRing.shift();
   };
   const maybeComposeGrid = async (): Promise<{ png: Buffer; frames: number; ms: number } | null> => {
@@ -1893,12 +1901,12 @@ export function apply(ctx: any): void {
     try {
       await mkdir(gridDir, { recursive: true });
       for (let i = 0; i < picked.length; i += 1) {
-        const frame = picked[i] as { at: number; png: Buffer };
-        const file = join(gridDir, `f${i}-${frame.at}.png`);
-        await writeFile(file, frame.png);
+        const frame = picked[i] as { at: number; image: Buffer };
+        const file = join(gridDir, `f${i}-${frame.at}.jpg`);
+        await writeFile(file, frame.image);
         files.push(file);
       }
-      const out = join(gridDir, `grid-${now}.png`);
+      const out = join(gridDir, `grid-${now}.jpg`);
       const result = await composeGrid({
         frames: files.map((file, i) => ({ file, at: (picked[i] as { at: number }).at })),
         out,
@@ -1908,15 +1916,15 @@ export function apply(ctx: any): void {
         debugTrace('[watch] 拼宫格失败：' + String(result.message ?? ''));
         return null;
       }
-      const png = await readFile(result.out);
+      const image = await readFile(result.out);
       gridLastAt = now;
-      return { png, frames: result.frames, ms: result.ms };
+      return { png: image, frames: result.frames, ms: result.ms };
     } catch (error) {
       debugTrace('[watch] 拼宫格出错：' + (error instanceof Error ? error.message : String(error)));
       return null;
     } finally {
       removeQuietly(files);
-      removeQuietly([join(gridDir, `grid-${now}.png`)]);
+      removeQuietly([join(gridDir, `grid-${now}.jpg`)]);
     }
   };
   const appendWatchLog = (entry: Record<string, unknown>): void => {
@@ -2126,7 +2134,7 @@ export function apply(ctx: any): void {
       if (reply.detail !== '' && meta.cropped) {
         const d0 = Date.now();
         try {
-          const still = await grabStillPng(watchFfmpeg());
+          const still = await grabStill(watchFfmpeg());
           const ask = await servicesProvider('main').eyes.look({
             image: still,
             prompt: buildDetailPrompt(reply.detail, tpl.detail, title),
@@ -4506,8 +4514,8 @@ export function apply(ctx: any): void {
   // 旧的 `memory.json`（跨天累积的那份）**不再读写**：文件留原地不动，但里面的历史从此不参与上下文——
   // 哥哥要的就是「桌宠不要长期记忆」，历史想留着自己翻文件。
   const memoryStore: MemoryStore = createMemoryStore({ dir: join(userRoot, 'memory') });
-  /** 屏幕流水（11-18 待办第 2 条）：和「说了什么」分家，只做注入、不进对话历史 */
-  const screensDir = join(userRoot, 'memory', 'screens');
+  // 屏幕流水目录 `screensDir` 声明在 apply 开头（同文件「为什么声明在这里」）：
+  // 这边注册的定时器一执行就会用到它，写在这儿会撞 TDZ。
   // 【汐儿 · 11-17 第 4 批】换卷式上下文：卷满了（5000 字）就归档 + 摘要，旧卷不删。
   const sessionStore = createSessionStore({
     dir: join(userRoot, 'memory'),

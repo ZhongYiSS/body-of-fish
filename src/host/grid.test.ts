@@ -54,5 +54,6 @@ test('宫格：ffmpeg 参数里六个输入 + xstack + 只取一帧', () => {
   const args = gridArgs({ frames: [frame(0)], out: 'out.png' });
   assert.equal(args.filter((item) => item === '-i').length, 6);
   assert.ok(args.some((item) => item.includes('xstack=inputs=6')));
-  assert.deepEqual(args.slice(-4), ['-frames:v', '1', '-y', 'out.png']);
+  // 出 JPEG 送识图：只取一帧 + qv4（质量再降字就糊了，见 vision-jpeg.test.ts）
+  assert.deepEqual(args.slice(-6), ['-frames:v', '1', '-q:v', '4', '-y', 'out.png']);
 });

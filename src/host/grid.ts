@@ -144,7 +144,8 @@ export function gridArgs(input: GridInput): string[] {
   chains.push(
     `${inputs}xstack=inputs=${frames.length}:layout=${layoutOf(cols, rows, cellW, cellH)}:fill=black`,
   );
-  args.push('-filter_complex', chains.join(';'), '-frames:v', '1', '-y', input.out);
+  // 出 JPEG（送识图用）：-q:v 4 ≈ 每格字还认得清，整张 3×2 约 300~600KB
+  args.push('-filter_complex', chains.join(';'), '-frames:v', '1', '-q:v', '4', '-y', input.out);
   return args;
 }
 

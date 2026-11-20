@@ -2,7 +2,8 @@
  * capture.ts —— 抓屏的唯一执行口（所有 ffmpeg 调用都从这里走）。
  *
  * 干什么：把「起 ffmpeg、收字节、超时掐死」收成一份实现，三种用法共用：
- *   - `capturePng()`      整屏一张 PNG（回看 / 一眼看 / Alt+G 的大图）
+ *   - `capturePng()`      整屏一张 PNG（要落盘留存的时候用：Alt+G 的截图）
+ *   - `captureJpeg()`     整屏一张 JPEG（**送识图用这个**，2026-11-20 A/B 见下）
  *   - `captureGray()`     64×36 灰度小图（陪伴算指纹，写文件）
  *   - `runFfmpeg()`       其它自定义参数（陪伴流由 `watch-mode` 自己管进程）
  *
@@ -13,8 +14,13 @@
  * 常见坑：
  *   - **超时必须自己掐**：ffmpeg 卡在等帧时不会自己退，`kill()` 之后 `close` 仍会来一次，
  *     所以收尾只能 settle 一次（否则 Promise 二次 resolve，或者错误被吞）。
- *   - 同一瞬间可能有两处一起要图（一眼看 + 回看），`capturePng` 会把 250ms 内的同参数请求
- *     合并成一次进程——省一次 GPU 拷贝，也避免两张图差一帧对不上。
+ *   - 同一瞬间可能有两处一起要图（一眼看 + 回看），`capturePng` / `captureJpeg` 都会把
+ *     250ms 内的同参数请求合并成一次进程——省一次 GPU 拷贝，也避免两张图差一帧对不上。
+ *   - **识图为什么用 JPEG**（2026-11-20 实测，同一帧、同一道读小字题）：
+ *     PNG 1,964,692B / 5.9s / 6 题全对；JPEG qv4 322,861B / 6 全对；qv6 255KB 掉到 5/6；
+ *     缩到 1280 宽只剩 3~4/6（字糊）。所以**宽度别低于 1536、质量别差于 qv5**。
+ *   - **模型端像素预算约 1.1MP**：1920×1200 与 2560×1600 都只计 1029 prompt tokens，
+ *     送更大没用。4K 屏（宽 >2400）按 1920 取，别压到 1536（0.4 倍太小）。
  *   - `-y` 必写：目标文件存在时 ffmpeg 默认问一句，没人应答就卡住。
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -80,6 +86,18 @@ export function currentUsesDdagrab(): boolean {
 export const CAPTURE_TIMEOUT_MS = 15_000;
 /** 抓图默认出的图宽（高按比例），回看与一眼看都用这个 */
 export const STILL_WIDTH = 1536;
+/** JPEG 质量（ffmpeg -q:v，2 最好、31 最差）；4 = 约 320KB、字还认得清 */
+export const STILL_QUALITY = 4;
+/** 宽到这个数以上就当 4K 屏：按 1920 取，别压成 1536 */
+export const WIDE_SCREEN_WIDTH = 2400;
+
+/**
+ * 「按屏幕宽决定出图宽」的 ffmpeg 表达式：窄屏原样、普通屏 1536、超宽屏 1920。
+ * 高度一律 -2（保持比例且取偶数，JPEG 的 yuvj420p 要求偶数边）。
+ */
+export function stillScaleExpression(): string {
+  return `scale='trunc(if(gt(iw,${WIDE_SCREEN_WIDTH}),1920,min(iw,${STILL_WIDTH}))/2)*2':-2`;
+}
 
 export interface RunOptions {
   ffmpegPath?: string;
@@ -156,6 +174,33 @@ export function capturePng(options: CapturePngOptions = {}): Promise<Buffer> {
   );
 }
 
+export interface CaptureJpegOptions extends RunOptions {
+  /** 出图宽度，高度按比例；缺省按屏幕宽现算（见 stillScaleExpression） */
+  width?: number;
+  /** JPEG 质量，缺省 STILL_QUALITY */
+  quality?: number;
+}
+
+/** 整屏一张 JPEG（送识图：体积小五倍，字照样认得清）。 */
+export function captureJpeg(options: CaptureJpegOptions = {}): Promise<Buffer> {
+  const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
+  const dda = hasDdagrab(bin);
+  const quality = Math.min(31, Math.max(2, Math.round(options.quality ?? STILL_QUALITY)));
+  const scale =
+    options.width === undefined
+      ? stillScaleExpression()
+      : `scale='trunc(${Math.max(160, Math.round(options.width))}/2)*2':-2`;
+  return runFfmpeg(
+    [
+      '-hide_banner', '-loglevel', 'error',
+      ...ddaInput(undefined, dda), '-frames:v', '1',
+      '-vf', ddaVf(`${scale},format=yuvj420p`, dda),
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', String(quality), 'pipe:1',
+    ],
+    { ...options, ffmpegPath: bin },
+  );
+}
+
 /** 同上，但 250ms 内的同参数请求合并成一次（省一次抓屏）。 */
 let pendingPng: { key: string; at: number; promise: Promise<Buffer> } | null = null;
 
@@ -167,6 +212,19 @@ export function capturePngShared(options: CapturePngOptions = {}): Promise<Buffe
     if (pendingPng?.promise === promise) pendingPng = null;
   });
   pendingPng = { key, at: now, promise };
+  return promise;
+}
+
+let pendingJpeg: { key: string; at: number; promise: Promise<Buffer> } | null = null;
+
+export function captureJpegShared(options: CaptureJpegOptions = {}): Promise<Buffer> {
+  const key = `${options.ffmpegPath?.trim() ?? ''}|${Math.round(options.width ?? 0)}|${options.quality ?? STILL_QUALITY}`;
+  const now = Date.now();
+  if (pendingJpeg !== null && pendingJpeg.key === key && now - pendingJpeg.at < 250) return pendingJpeg.promise;
+  const promise = captureJpeg(options).finally(() => {
+    if (pendingJpeg?.promise === promise) pendingJpeg = null;
+  });
+  pendingJpeg = { key, at: now, promise };
   return promise;
 }
 
@@ -189,6 +247,33 @@ export async function captureGray(options: CaptureGrayOptions): Promise<number> 
       ...ddaInput(undefined, dda), '-frames:v', '1',
       '-vf', ddaVf(`scale=${width}:${height},format=gray`, dda),
       '-f', 'rawvideo', '-y', options.file,
+    ],
+    { ...options, ffmpegPath: bin, expectStdout: false },
+  );
+  return out.length === 0 ? statSync(options.file).size : out.byteLength;
+}
+
+/**
+ * 整屏 JPEG 直接写文件（**识图看的那张**：陪伴/一眼看都走它）。
+ *
+ * 为什么是文件：`eyes.look()` 吃路径，图还会留在 `companion-shots/` 里方便回看。
+ * 宽度缺省按屏幕宽现算（窄屏原样 / 普通屏 1536 / 宽屏 1920，见 stillScaleExpression）。
+ */
+export async function captureJpegFile(options: CaptureJpegOptions & { file: string }): Promise<number> {
+  const quality = Math.min(31, Math.max(2, Math.round(options.quality ?? STILL_QUALITY)));
+  const scale =
+    options.width === undefined
+      ? stillScaleExpression()
+      : `scale='trunc(${Math.max(160, Math.round(options.width))}/2)*2':-2`;
+  const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
+  const dda = hasDdagrab(bin);
+  const out = await runFfmpeg(
+    [
+      '-hide_banner', '-loglevel', 'error',
+      ...ddaInput(undefined, dda), '-frames:v', '1',
+      '-vf', ddaVf(`${scale},format=yuvj420p`, dda),
+      '-q:v', String(quality),
+      '-y', options.file,
     ],
     { ...options, ffmpegPath: bin, expectStdout: false },
   );
