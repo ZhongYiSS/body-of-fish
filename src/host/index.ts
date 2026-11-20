@@ -225,7 +225,7 @@ import {
 } from './game-talk';
 import { listWindows, readForeground, type ForegroundInfo } from './idle';
 import { composeGrid, GRID_FRAMES, removeQuietly } from './grid';
-import { contextLine, pushTimeline, type TimelineEntry } from './screen-context';
+import { contextLine, pushTimeline, readLiveContext, type TimelineEntry } from './screen-context';
 import { normalizeWatchMode, pageName, pickWindow, targetLine, type WatchMode, type WindowInfo } from './screen-target';
 import { searchWeb, wikiLine } from './web-search';
 import { createSubtitleBook } from './bili-subtitle';
@@ -1383,11 +1383,12 @@ export function apply(ctx: any): void {
             debugTrace('[look] 没有截图路径（capture 没落盘？）');
             return '';
           }
+          const live = await liveContext();
           let seen = '';
           try {
             // 【本鱼 · 11-02】陪伴也要「看得细」：注回会话的是这段详细描述，
             // 说出口的那句仍交给 companionLookPrompt 压成 20 字（见下面 generateChat）。
-            seen = (await servicesProvider('main').eyes.look({ image: shot, prompt: LOOK_DETAIL_PROMPT })).text;
+            seen = (await servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(live.title) })).text;
           } catch (error) {
             debugTrace('[look] 识图失败：' + (error instanceof Error ? error.message : String(error)));
             return '';
@@ -1411,7 +1412,7 @@ export function apply(ctx: any): void {
           // 哥哥 11-09：看一眼也走同一个 30 分钟上下文 +「刚看到」，别和对话隔离开
           // 【汐儿 · 11-18 m27977】屏幕想也要知道自己刚说过什么、哥哥刚说过什么，
           // 否则她会对着屏幕反复说同一句（哥哥报的「重复的话」）。
-          const system = petSystemPrompt(now) + (await memoryBlockFor('陪伴')) + (await recentSightBlock());
+          const system = petSystemPrompt(now) + (await memoryBlockFor('陪伴')) + (await recentSightBlock()) + contextBlock(live.line);
           const history = await recentMessages();
           const pool =
             now.conf.chatImageEnabled === true
@@ -1681,6 +1682,45 @@ export function apply(ctx: any): void {
   let watchSceneSavedAt = 0;
   /** 上一次量到的键鼠空闲时长（毫秒）；-1 = 还没量过 */
   let lastIdleMs = -1;
+  /**
+   * 「他这会儿」的公共时间线（哥哥 m31134：窗口名/网址/空闲不只给陪伴）。
+   * 聊天、一眼看、回看、说一句都往这一份里记；谁的模型调用前谁拿一次。
+   */
+  let liveTimeline: TimelineEntry[] = [];
+  /**
+   * 现读一次前台 → 一行上下文（读不到就空串）。
+   * 读一次 PowerShell 要 0.45 秒（冷启 0.8 秒），聊天本来就只等一两秒，不能每次都白等 ——
+   * 5 秒内复用同一份（时间线/空闲都是慢变量，5 秒的偏差看不出来）。
+   */
+  let liveCacheAt = 0;
+  let liveCacheLine = '';
+  let liveCacheTitle = '';
+  const liveContext = async (): Promise<{ line: string; title: string }> => {
+    const now = Date.now();
+    if (liveCacheAt !== 0 && now - liveCacheAt < 5_000) {
+      return { line: liveCacheLine, title: liveCacheTitle };
+    }
+    const got = await readLiveContext({
+      readForeground,
+      tidy: pageName,
+      timeline: () => liveTimeline,
+      remember: (label, at) => {
+        liveTimeline = pushTimeline(liveTimeline, { at, label });
+      },
+    });
+    if (got.idleMs >= 0) lastIdleMs = got.idleMs;
+    if (got.line !== '') {
+      liveCacheAt = now;
+      liveCacheLine = got.line;
+      liveCacheTitle = got.title;
+    }
+    return { line: got.line, title: got.title };
+  };
+  /** 上下文块的固定写法：空串就什么都不加。 */
+  const contextBlock = (line: string): string =>
+    line === ''
+      ? ''
+      : `\n\n【他这会儿】${line}\n（这是背景：你知道他在忙什么，别一条条念出来，也别反问他「你在干嘛」。）`;
   /**
    * 查资料的账本（本鱼 · 11-10 m18596）。
    * 按名字缓存 6 小时、每天最多查 12 个不同的名字——同一款游戏只烧一次配额，
@@ -2089,7 +2129,7 @@ export function apply(ctx: any): void {
           const still = await grabStillPng(watchFfmpeg());
           const ask = await servicesProvider('main').eyes.look({
             image: still,
-            prompt: buildDetailPrompt(reply.detail, tpl.detail),
+            prompt: buildDetailPrompt(reply.detail, tpl.detail, title),
           });
           detailText = String(ask.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
         } catch (error) {
@@ -2365,6 +2405,9 @@ export function apply(ctx: any): void {
     '看一眼这张图，只回答三点，每点一行：1) 他在用什么软件、在干什么（说人话，例如「在改设置页」「在打游戏」）；'
     + '2) 画面里能核对的具体东西：数字、按钮、报错的大意（不要念文件名和路径）；'
     + '3) 有没有卡住、出错、在等。看不清就写「看不清」。200 字以内。';
+  /** 识图提示词带上「这是哪个窗口」，省得它猜（哥哥 m31134）。 */
+  const lookPrompt = (windowName: string): string =>
+    windowName === '' ? LOOK_DETAIL_PROMPT : `${LOOK_DETAIL_PROMPT}\n（这应该是「${windowName}」窗口的截图。）`;
   const lookOnce = async (): Promise<{ ok: boolean; message?: string }> => {
     // 【汐儿 · 11-15 23:16】一眼看**不再打断**正在说的话（哥哥定：陪伴、一眼看不该掐语音）。
     touchUser();
@@ -2387,7 +2430,8 @@ export function apply(ctx: any): void {
       if (!shot) return fail('还没截到图');
       const eyes = servicesProvider('main').eyes.available();
       if (!eyes.ready) return fail(`识图接口没配好：${eyes.reason?.message ?? '未知原因'}`);
-      const seen = await servicesProvider('main').eyes.look({ image: shot, prompt: LOOK_DETAIL_PROMPT });
+      const live = await liveContext();
+      const seen = await servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(live.title) });
       const description = (seen.text ?? '').trim();
       if (!description) return fail('识图没说出画面');
       // 接入 DSH 开着：身体只说"我看到了什么"，说什么交给会话（哥哥 11-09 选 A）
@@ -2399,7 +2443,7 @@ export function apply(ctx: any): void {
       const found = findPetInstance(readAllConfig(configPaths), 'main');
       if (!found) return fail('找不到桌宠配置');
       // 刚看到的那张图本身就是这次的话头；再带上最近 10 分钟的笔记（如果陪伴同时开着）
-      const system = petSystemPrompt(found) + (await memoryBlockFor('看一眼')) + (await recentSightBlock());
+      const system = petSystemPrompt(found) + (await memoryBlockFor('看一眼')) + (await recentSightBlock()) + contextBlock(live.line);
       const pool =
         found.conf.chatImageEnabled === true
           ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
@@ -3684,7 +3728,8 @@ export function apply(ctx: any): void {
           recent: context.turns,
           recentSaid: recentSays,
         });
-        const system = petSystemPrompt(found) + '\n\n' + STYLE_RULES;
+        const live = await liveContext();
+        const system = petSystemPrompt(found) + '\n\n' + STYLE_RULES + contextBlock(live.line);
         const ask = usesOwnModel(found.conf)
           ? generateChatViaGateway(gatewayFor(found.conf), system, [], prompt, [], 8_000)
           : generateChat(ctx, system, [], prompt, [], configuredModel(found.conf, 'chatModel'));
@@ -4823,7 +4868,8 @@ export function apply(ctx: any): void {
       const searchOn = searchEnabled();
       // 聊天不看屏幕笔记（哥哥 11-17 m24834）：只带自己的会话上下文 + 卡片
       // 【汐儿 · 11-17 m26171】说话规矩两处共用（聊天 + 陪伴），以前聊天一条没有 → 像客服
-      const baseSystem = petSystemPrompt(found) + memoryBlock + '\n\n' + STYLE_RULES;
+      const live = await liveContext();
+      const baseSystem = petSystemPrompt(found) + memoryBlock + '\n\n' + STYLE_RULES + contextBlock(live.line);
       const system = searchOn ? baseSystem + '\n\n' + SEARCH_TOOL_HINT : baseSystem;
       // 配图：开关关闭 → 空池（指令与解析都不介入，与旧行为逐字一致）；目录链按所属条目取。
       // 张数上限（chatImageLimit，0 = 不限制）：整张清单每条消息都要附，截断后费用上限可控。

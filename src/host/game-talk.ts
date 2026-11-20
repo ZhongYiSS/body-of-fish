@@ -88,6 +88,7 @@ export const DEFAULT_WATCH_PROMPT = [
 /** 「回看」那一问的默认模板；可用占位符：question */
 export const DEFAULT_DETAIL_PROMPT = [
   '这是刚刚那一屏的原图（1280×800）。',
+  '他在看的是：{{window}}',
   '只回答这一件事：{{question}}',
   '40 字以内，直接给答案（名字、数字、字面上的字），不要描述画面，不要评价，不要称呼，不要念文件名和路径。看不清就写「看不清」。',
 ].join('\n');
@@ -351,7 +352,8 @@ export function idleAllowsSpeak(idleMs: number, imp: number): boolean {
 /**
  * 「回看」那一问的 prompt（哥哥 m18222）：拿最近那一帧单张大图，只回答她问的那件事。
  */
-export function buildDetailPrompt(question: string, template?: string): string {
+export function buildDetailPrompt(question: string, template?: string, windowName = ''): string {
   const tpl = template !== undefined && template.trim() !== '' ? template : DEFAULT_DETAIL_PROMPT;
-  return renderTemplate(tpl, { question });
+  const window = windowName.trim() === '' ? '不知道' : windowName.trim();
+  return renderTemplate(tpl, { question, window });
 }

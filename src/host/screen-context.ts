@@ -98,3 +98,62 @@ export function contextLine(input: ContextInput): string {
   ].filter((item) => item !== '');
   return parts.join('｜');
 }
+
+/**
+ * 现读一次前台，拼成「14:02 写文档 → 刚碰过键盘｜窗口 1941×1243」。
+ *
+ * 干什么：给「他这会儿」做一份**所有调用方共用**的入口（哥哥 m31134：不只陪伴要）。
+ * 什么时候用：聊天 / 一眼看 / 回看 / 说一句 各自调模型之前调一次。
+ * 什么时候别用：陪伴（watchSheet）已有自己的时间线与裁剪，别重复读。
+ * 常见坑：
+ *   1. 不缓存——前台读一次几十毫秒，缓存反而会把时间线串乱；
+ *   2. 读不到就回空串，调用方别往提示词里塞空行；
+ *   3. `title` 要洗（用 pageName），否则浏览器尾巴会进模型。
+ */
+export interface LiveForegroundLike {
+  title: string;
+  idleMs: number;
+  rect: { w: number; h: number } | null;
+  screen: { w: number; h: number } | null;
+}
+
+export interface LiveContextDeps {
+  readForeground: (timeoutMs?: number) => Promise<LiveForegroundLike>;
+  /** 把这次的窗口名记进调用方那份时间线 */
+  remember: (label: string, at: number) => void;
+  /** 取调用方那份时间线 */
+  timeline: () => readonly TimelineEntry[];
+  /** 洗标题（一般是 pageName）；不给就 trim */
+  tidy?: (title: string) => string;
+  now?: number;
+}
+
+export interface LiveContextResult {
+  /** 拼好的一行；读不到就是空串 */
+  line: string;
+  /** 量到的键鼠空闲毫秒；-1 = 没读到 */
+  idleMs: number;
+  /** 洗完的窗口名；空串 = 没读到 */
+  title: string;
+}
+
+export async function readLiveContext(deps: LiveContextDeps): Promise<LiveContextResult> {
+  const at = deps.now ?? Date.now();
+  let fg: LiveForegroundLike;
+  try {
+    fg = await deps.readForeground(1_200);
+  } catch {
+    return { line: '', idleMs: -1, title: '' };
+  }
+  const tidy = deps.tidy ?? ((title: string): string => String(title ?? '').trim());
+  const title = tidy(fg.title ?? '');
+  if (title !== '') deps.remember(title, at);
+  const line = contextLine({
+    timeline: deps.timeline(),
+    idleMs: fg.idleMs,
+    rect: fg.rect ?? null,
+    screen: fg.screen ?? null,
+    now: at,
+  });
+  return { line, idleMs: fg.idleMs, title };
+}

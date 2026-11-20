@@ -9,6 +9,7 @@ import {
   contextLine,
   idleLine,
   pushTimeline,
+  readLiveContext,
   shapeLine,
   timelineLine,
 } from './screen-context.ts';
@@ -76,4 +77,50 @@ test('拼成一行：三段用竖线连，缺的跳过', () => {
 
 test('钟点：两位补零', () => {
   assert.equal(clock(t(9, 5)), '09:05');
+});
+
+test('公共环境块：洗标题、记时间线、带上空闲与形状', async () => {
+  const list: { at: number; label: string }[] = [];
+  const got = await readLiveContext({
+    readForeground: async () => ({
+      title: 'main.ts - 身体 - Visual Studio Code',
+      idleMs: 135_000,
+      rect: { w: 1941, h: 1243 },
+      screen: { w: 2560, h: 1600 },
+    }),
+    remember: (label, at) => list.push({ at, label }),
+    timeline: () => list,
+    tidy: (title) => title.replace(/ - Visual Studio Code$/u, ''),
+    now: t(16, 0),
+  });
+  assert.deepEqual(list, [{ at: t(16, 0), label: 'main.ts - 身体' }]);
+  assert.equal(got.title, 'main.ts - 身体');
+  assert.equal(got.idleMs, 135_000);
+  assert.match(got.line, /16:00 main.ts - 身体/u);
+  assert.match(got.line, /2 分钟没动键盘/u);
+  assert.match(got.line, /窗口 1941×1243/u);
+});
+
+test('公共环境块：读前台失败 → 空串，不抛', async () => {
+  const got = await readLiveContext({
+    readForeground: async () => {
+      throw new Error('powershell 挂了');
+    },
+    remember: () => undefined,
+    timeline: () => [],
+  });
+  assert.deepEqual(got, { line: '', idleMs: -1, title: '' });
+});
+
+test('公共环境块：没读到标题也照样给空闲与形状', async () => {
+  const got = await readLiveContext({
+    readForeground: async () => ({ title: '   ', idleMs: 5_000, rect: null, screen: null }),
+    remember: () => {
+      throw new Error('空标题不该记时间线');
+    },
+    timeline: () => [],
+    now: t(16, 0),
+  });
+  assert.equal(got.title, '');
+  assert.equal(got.line, '刚碰过键盘');
 });
