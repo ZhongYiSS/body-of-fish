@@ -1908,6 +1908,12 @@ export function apply(ctx: any): void {
   const gridRing: { at: number; image: Buffer }[] = [];
   let gridLastAt = 0;
   let watchTimeline: TimelineEntry[] = [];
+  /** 新一轮陪伴开始/结束都清一遍：旧帧拼进新宫格 = 她描述的是十几分钟前的屏幕（11-20 哥哥问「拼图做了吗」时查出来的） */
+  const resetGridRing = (): void => {
+    gridRing.length = 0;
+    gridLastAt = 0;
+    watchTimeline = [];
+  };
   const rememberGridFrame = (image: Buffer, at: number): void => {
     gridRing.push({ at, image });
     while (gridRing.length > GRID_FRAMES) gridRing.shift();
@@ -1940,6 +1946,7 @@ export function apply(ctx: any): void {
       }
       const image = await readFile(result.out);
       gridLastAt = now;
+      noteLog('mind.log', 'grid', `frames=${result.frames} ms=${result.ms} bytes=${image.length}`);
       return { image, frames: result.frames, ms: result.ms };
     } catch (error) {
       debugTrace('[watch] 拼宫格出错：' + (error instanceof Error ? error.message : String(error)));
@@ -2303,6 +2310,19 @@ export function apply(ctx: any): void {
   let watchPace: WatchPace = 'normal';
   /** 按节奏给「够不够格开口」的重要性门槛：密档 1、正常/轻 2（哥哥 11-09 晚：「密档也几乎不说话」）。 */
   const watchImpNeed = (): number => (watchPace === 'dense' ? 1 : 2);
+  /**
+   * 菜单要显示的档位：跑着时用内存里的，关着时读存档。
+   *
+   * 【11-20 哥哥 m34789「陪伴开关状态不会正常切换」】原来 `watchPace` 开机写死 'normal'，
+   * 关着的时候标题永远显示「正常」，换过档位也看不出来——现在关着也照实显示上次的档。
+   */
+  const watchPaceNow = (): WatchPace => {
+    if (watchRunning()) return watchPace;
+    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+    const saved = ((conf.watch ?? {}) as Record<string, unknown>).pace;
+    if (saved === 'calm' || saved === 'normal' || saved === 'dense') return saved;
+    return watchPace;
+  };
   // 【汐儿 · 11-10 m17532】原来这里有个 20 秒「过期就不说」的预算（m16589 定的），
   // 结果那 20 秒会把整条消息吞掉。哥哥说：延迟该想办法，不是把话丢了。已撤销。
   const startWatch = (pace?: WatchPace): { ok: true } | { ok: false; message: string } => {
@@ -2328,6 +2348,7 @@ export function apply(ctx: any): void {
         raw.watch !== null && typeof raw.watch === 'object' ? (raw.watch as Record<string, unknown>) : {};
       raw.watch = { ...section, autoStart: true };
     });
+    resetGridRing();
     if (!watch) {
       watch = createWatchMode({
         ffmpegPath: watchFfmpeg(),
@@ -2582,7 +2603,8 @@ export function apply(ctx: any): void {
    * 常驻嗓子：一个养着 MediaPlayer 的 PowerShell，每句只多 ~200ms（现起要 1.7 秒）。
    * 起不来就 `ready === false`，播放退回 ffplay。
    */
-  const voicePlayer = createVoicePlayer();
+  // 常驻嗓子起不来要留下痕迹（11-20：daemon 静默失败会让每句都退化成 1.5 秒的一次性播放器）
+  const voicePlayer = createVoicePlayer({ log: (line: string) => noteVoiceIssue(line) });
   // 开机就预热常驻嗓子：不然第一句话要等 PowerShell 起来（1.5 秒），字和声就错开了
   ctx.effect(() => {
     voicePlayer.warm();
@@ -2802,6 +2824,18 @@ export function apply(ctx: any): void {
     return new Promise((resolve) => {
       // 先看一眼上一条是不是已经卡死了：是就先掐掉，别让新的一句跟着排队等死（11-15）。
       healStuckPlay();
+      // 【11-20 哥哥 m34789】说层静音：音频照合成，只是不播——气泡、日志、排队语义全不变，
+      //   「开始播」也要照常回调，否则气泡会一直等不到 show()。
+      if (!voiceSpeakOn()) {
+        noteVoiceIssue(`play-skip muted voice.speak=false bytes=${audio.byteLength}`);
+        try {
+          onStart?.();
+        } catch {
+          /* 同上：回调出错不影响收尾 */
+        }
+        resolve();
+        return;
+      }
       // 合成途中被打断（代数变了）：这条已经过时，直接不播。
       if (atEpoch !== undefined && atEpoch !== epoch) {
         noteVoiceIssue(`play-skip stale-epoch epoch=${atEpoch} now=${epoch} bytes=${audio.byteLength}`);
@@ -3143,6 +3177,19 @@ export function apply(ctx: any): void {
   };
   /** 说话音量（0~100）：设置页的 voice.volume；没配按 100 */
   const voiceVolume = (): number => voiceNumber('volume', 100, 0, 100);
+  /**
+   * 出不出声（`voice.speak`，11-20 哥哥 m34789「统一成声音开关」）。
+   *
+   * 干什么：关掉之后所有话头**照常生成、照常冒气泡**，只是不发声——陪伴、聊天、一眼看、
+   * 说一句、碎碎念、桥 /say-loud 全走这一个闸（闸在 playAudio 里，只有一处）。
+   * 没配就是开：老配置里没有这个键，不能因为没写就变静音。
+   */
+  const voiceSpeakOn = (): boolean => {
+    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+    const section = conf.voice;
+    const raw = section !== null && typeof section === 'object' ? (section as Record<string, unknown>).speak : undefined;
+    return raw !== false;
+  };
   /** 排队多久算过期（从入队算，不重置），默认 15 秒 */
   const voiceStaleMs = (): number => voiceNumber('staleSec', 15, 1, 600) * 1_000;
   /** 句与句之间的空隙，默认 0.5 秒（哥哥 11-15：太长会显得卡卡的） */
@@ -4152,14 +4199,37 @@ export function apply(ctx: any): void {
         result = startWatch(action.pace);
         break;
       // 陪伴的独立声音开关（哥哥 11-09 晚：不是所有陪伴都要出声）
+      // 【11-20 哥哥 m34789】陪伴的出声项和「说」层是**同一个开关**（voice.speak）：
+      //   两处各存一份的话，关了一个另一个还开着，就又回到"为什么她还在响"的老问题。
       case 'watch-voice-toggle': {
-        const next = !watchSpeakEnabled();
+        const next = !voiceSpeakOn();
         updateUserConfig((raw) => {
           const section =
-            raw.watch !== null && typeof raw.watch === 'object' ? (raw.watch as Record<string, unknown>) : {};
-          raw.watch = { ...section, speak: next };
+            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
+          raw.voice = { ...section, speak: next };
         });
-        result = { ok: true, message: next ? '陪伴会出声了' : '陪伴安静了（只看不说）' };
+        result = { ok: true, message: next ? '会出声了' : '安静了（只看不说）' };
+        break;
+      }
+      case 'say-toggle': {
+        const next = !voiceSpeakOn();
+        updateUserConfig((raw) => {
+          const section =
+            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
+          raw.voice = { ...section, speak: next };
+        });
+        result = { ok: true, message: next ? '出声了' : '静音了（只看不说）' };
+        break;
+      }
+      case 'say-volume': {
+        const now = voiceVolume();
+        const next = now <= 30 ? 100 : now - 10;
+        updateUserConfig((raw) => {
+          const section =
+            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
+          raw.voice = { ...section, volume: next };
+        });
+        result = { ok: true, message: `音量 ${next}` };
         break;
       }
       // 哥哥 11-09 晚：「让我看看笔记和识图的记录」——直接打开 logs\陪伴
@@ -4414,11 +4484,14 @@ export function apply(ctx: any): void {
       voice: backendWordOf(parseModelConfig(whisperConf.model).tts),
       // 【汐儿 · 11-17 m26051】嗓子按四块显示（模型直连 / 本地 TTS / Windows / Edge）
       voicePick: pickOf(whisperConf, parseModelConfig(whisperConf.model).tts),
+      // 「说」层：出不出声（全局）+ 当前音量
+      speakEnabled: voiceSpeakOn(),
+      voiceVolume: voiceVolume(),
       // 状态行（一级菜单上那句「陪伴 · 1 分钟 · 看过 3 次」）要的是真实计数：
       // ticks 是陪伴自己看的次数，lookCount 是手动点「看一眼」的次数。
       companionTicks: companion?.status().ticks ?? 0,
       // 看护：状态层那条要显示「开 正常 / 关」，明细层要打 ✓
-      watch: { running: watchRunning(), pace: watchPace, speak: watchSpeakEnabled(), mode: watchMode() },
+      watch: { running: watchRunning(), pace: watchPaceNow(), speak: voiceSpeakOn(), mode: watchMode() },
       lookCount,
       whisperEnabled: whisperPet.whisperEnabled === true,
       // 这里**不能**调 whisperPeriodSec：它在下面才定义（const，TDZ），

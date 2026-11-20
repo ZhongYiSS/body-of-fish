@@ -603,6 +603,8 @@ function voiceSectionField(own: unknown, label: string): { voice?: Record<string
   }
   // 【汐儿 · 11-17 第 5 批（三）】嗓子四块：`voice.pick` 记当前用哪块，
   //   `voice.presets` 记四块各自的字段（切块时先存这边、再套用到 model.tts）。
+  // 【11-20 哥哥 m34789】「说」层的总闸：voice.speak（关掉就只冒气泡不出声）
+  if (typeof src.speak === 'boolean') out.speak = src.speak;
   const picks = ['model', 'tts', 'windows', 'edge'];
   if (typeof src.pick === 'string' && picks.includes(src.pick)) out.pick = src.pick;
   const presets = src.presets;

@@ -38,6 +38,8 @@ export const WHISPER_PREFIX = '碎碎念：';
 export const LOOK_PREFIX = '看：';
 /** 【0.6 第 4 步】「听」层：耳朵常驻 + 听写模型 + 歌词（原「状态」里那三条搬过来） */
 export const HEAR_PREFIX = '听：';
+/** 「说」层（11-20 哥哥 m34789）：出不出声 / 怎么出声 / 音量 / 试一句 */
+export const SAY_PREFIX = '说：';
 
 /** 分组前缀：陪伴（看护）那一层（本鱼 · 11-09：常驻看屏幕、只在真的变了时出图）。
  *  11-09 哥哥改名：这一层挪上来叫「陪伴」，原来那个定时截一张的改叫「看一眼」。 */
@@ -92,6 +94,10 @@ export interface PetMenuState {
   voice?: BackendWord;
   /** 嗓子当前用哪块（模型直连 / 本地 TTS / Windows / Edge，哥哥 m26051） */
   voicePick?: VoicePick;
+  /** 全局「出不出声」（`voice.speak`；undefined = 没设，当开） */
+  speakEnabled?: boolean;
+  /** 音量 0~100（「说」层的音量项要显示当前值） */
+  voiceVolume?: number;
   /** 陪伴已经看过几眼（本次开启以来累计） */
   companionTicks?: number;
   /** 「看一眼」手动点过几次（进程内累计） */
@@ -258,15 +264,25 @@ export function petMenuLabels(state: PetMenuState): string[] {
   const hearHead = `${HEAR_PREFIX.slice(0, -1)} · 耳朵常驻 ${state.earResident === true ? '开' : '关'}`;
   const hearBranch = `${hearHead}：`;
   const voiceNow = state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick);
-  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：模型直连`);
-  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：本地 TTS`);
-  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：Windows`);
-  labels.push(`${hearBranch}嗓子 · ✓ ${voiceNow}：Edge`);
   labels.push(
     `${hearBranch}耳朵常驻 ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
   );
   labels.push(`${hearBranch}听写模型 · medium`);
   labels.push(`${hearBranch}歌词 ${state.lyricRunning ? '✓ 开（点一下关）' : '关（点一下开）'}`);
+
+  // 【11-20 哥哥 m34789】「说」层：出不出声 / 怎么出声 / 音量 / 试一句。
+  //   原来只有陪伴有出声开关，哥哥说「统一成声音开关」——这里就是那唯一一个闸，
+  //   陪伴、聊天、一眼看、说一句、碎碎念、桥 /say-loud 全走它。
+  const sayOn = state.speakEnabled !== false;
+  const sayHead = `${SAY_PREFIX.slice(0, -1)} · ${sayOn ? '出声' : '静音'}`;
+  const sayBranch = `${sayHead}：`;
+  labels.push(`${sayBranch}${sayOn ? '✓ 出声（点一下静音）' : '静音（点一下出声）'}`);
+  labels.push(`${sayBranch}嗓子 · ✓ ${voiceNow}：模型直连`);
+  labels.push(`${sayBranch}嗓子 · ✓ ${voiceNow}：本地 TTS`);
+  labels.push(`${sayBranch}嗓子 · ✓ ${voiceNow}：Windows`);
+  labels.push(`${sayBranch}嗓子 · ✓ ${voiceNow}：Edge`);
+  labels.push(`${sayBranch}音量 ${state.voiceVolume ?? 90}（点一下小一点）`);
+  labels.push(`${sayBranch}试一句`);
   // 陪伴那一层（11-09）：三档节奏 + 出声 + 开关（标题带状态，开关在分支第一项）。
   // 同上：关着也要看见当前档位（哥哥 11-09 晚 m16273）
   // 【汐儿 · 11-11 m19216】哥哥要的头是「陪伴 · 游戏/视频 · 开/关（正常/密）」——
@@ -281,7 +297,8 @@ export function petMenuLabels(state: PetMenuState): string[] {
     // 11-09 晚：哥哥说「轻/正常/密」看不出账单，标签里带上每分钟最多几张
     labels.push(`${watchHead}：${active ? '✓ ' : ''}${watchPaceWord(pace)}（${watchPaceCost(pace)}）`);
   }
-  const watchSpeak = state.watch?.speak === true;
+  // 【11-20 哥哥 m34789】统一成一个声音开关：先说层（voice.speak），陪伴这一项读写同一份。
+  const watchSpeak = state.speakEnabled !== false;
   // 11-09 晚 m16399：哥哥点了「出声（点一下开）」反而关掉声音——旧文案像「点一下打开」，
   //   实际是开关。改成把当前状态和点下去的结果都写清楚。
   labels.push(`${watchHead}：${watchSpeak ? '✓ 会出声（点一下静音）' : '不出声（点一下开）'}`);
@@ -343,7 +360,11 @@ export type PetMenuAction =
   /** 【0.6 第 4 步 补】取景一条循环：全屏 → 自动 → 窗口 → 全屏 */
   | { readonly kind: 'watch-mode-cycle' }
   /** 打开陪伴现场记录（jsonl + 拼图），哥哥 11-09 晚要看「她到底看了什么」 */
-  | { readonly kind: 'watch-open-log' };
+  | { readonly kind: 'watch-open-log' }
+  /** 【11-20 m34789】「说」层：出不出声（全局 voice.speak） */
+  | { readonly kind: 'say-toggle' }
+  /** 【11-20 m34789】「说」层：音量小一档（100→90→…→30→100） */
+  | { readonly kind: 'say-volume' };
 
 /** `看一眼：✓ 开 1 分钟` / `看一眼：开 1 分钟`（旧的 `陪伴：开 …` 也认） → 档位毫秒数 */
 const COMPANION_START = /^(?:看一眼|陪伴)：(?:✓\s*)?开\s*(.+)$/;
@@ -378,7 +399,7 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
     .replace(/^游戏陪伴\s*·[^：]*：/u, '陪伴：')
     .replace(/^(看一眼|陪伴)\s*·[^：]*：/u, '$1：')
     // 【0.6 第 4 步 补二】看 / 听 的一级标题也带状态（`看 · 一眼看 开：…`），同样的剥法
-    .replace(/^(看|听)\s*·[^：]*：/u, '$1：');
+    .replace(/^(看|听|说)\s*·[^：]*：/u, '$1：');
   if (STATE_COMPANION.test(text)) return { kind: 'companion-toggle' };
   if (STATE_VOICE.test(text)) return { kind: 'cycle-voice' };
   if (STATE_VISION.test(text)) return { kind: 'cycle-vision' };
@@ -419,6 +440,27 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
     return { kind: 'watch-voice-toggle' };
   }
   if (text === '陪伴：看他看到的（记录目录）…') return { kind: 'watch-open-log' };
+  // 【11-20 m34789】「说」层：说 · 出声：✓ 出声（点一下静音） / 嗓子 / 音量 / 试一句
+  if (text.startsWith(SAY_PREFIX)) {
+    const [group, pick = ''] = text
+      .slice(SAY_PREFIX.length)
+      .split('：')
+      .map((part) => part.trim());
+    const head = group ?? '';
+    if (head.startsWith('嗓子')) {
+      const word = pick.replace(/^✓\s*/u, '').trim();
+      if (word === '模型直连') return { kind: 'voice-set', pick: 'model' };
+      if (word === '本地 TTS' || word === '本地') return { kind: 'voice-set', pick: 'tts' };
+      if (word === 'Windows') return { kind: 'voice-set', pick: 'windows' };
+      if (word === 'Edge') return { kind: 'voice-set', pick: 'edge' };
+      return { kind: 'cycle-voice' };
+    }
+    if (head.startsWith('音量')) return { kind: 'say-volume' };
+    if (head.startsWith('试一句')) return { kind: 'speak' };
+    if (head.startsWith('✓ 出声') || head.startsWith('出声')) return { kind: 'say-toggle' };
+    if (head.startsWith('静音')) return { kind: 'say-toggle' };
+    return null;
+  }
   // 【0.6 第 4 步 补二】「看」层三层：`看 · 一眼看 开：取景 · ✓ 自动：全屏`
   if (text.startsWith(LOOK_PREFIX)) {
     const [group, pick = ''] = text
@@ -584,7 +626,11 @@ export function petMenuFeedback(
     case 'watch-toggle':
       return result.message ?? '陪伴切换好了';
     case 'watch-voice-toggle':
-      return result.message ?? '陪伴的声音切换好了';
+      return result.message ?? '声音切换好了';
+    case 'say-toggle':
+      return result.message ?? '声音切换好了';
+    case 'say-volume':
+      return result.message ?? '音量调好了';
     case 'watch-mode':
       return result.message ?? `陪伴换成「${watchModeWord(action.mode)}」模式了`;
     case 'watch-open-log':

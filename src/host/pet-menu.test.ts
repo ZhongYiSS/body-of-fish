@@ -52,12 +52,13 @@ test('标签：前缀只有状态/陪伴/碎碎念，长度与条数都在上限
   });
   for (const label of [...petMenuLabels(idle), ...running]) {
     // 只许这几种前缀：多一种就会在壳里多出一层没人排过的菜单
-    // 【0.6 第 4 步】一级只剩 状态 / 看 / 听 / 陪伴 / 碎碎念（取景并入「看」，一眼看也并入「看」）
-    assert.match(label, /^(状态|看|听|陪伴|碎碎念)(\s*·[^：]*)?：/, `前缀不在约定里：${label}`);
+    // 【0.6 第 4 步】一级只剩 状态 / 看 / 听 / 说 / 陪伴 / 碎碎念（取景并入「看」，一眼看也并入「看」）
+    // 【11-20 m34789】新增「说」层：出不出声 / 怎么出声 / 音量 / 试一句
+    assert.match(label, /^(状态|看|听|说|陪伴|碎碎念)(\s*·[^：]*)?：/, `前缀不在约定里：${label}`);
     // 【0.6 第 4 步 补二】看 / 听 是三层的（`看 · 一眼看 开：取景 · ✓ 自动：全屏`），
     // 最多两个分组冒号；其它层还是只能一层。
     const colons = label.split('：').length - 1;
-    const deep = label.startsWith('看 · ') || label.startsWith('听 · ');
+    const deep = label.startsWith('看 · ') || label.startsWith('听 · ') || label.startsWith('说 · ');
     assert.ok(colons <= (deep ? 2 : 1), `冒号太多会多套一层：${label}`);
     assert.ok(label.length <= 32, `label 超过 LABEL_MAX=32：${label}`);
   }
@@ -137,8 +138,12 @@ test('陪伴层（原看护）：标题带状态 + 开关 + 三档节奏 + 出�
       `缺少节奏 ${pace}`,
     );
   }
-  // 哥哥 11-09 晚：陪伴单独一个出声开关，默认关（安静只看不说）
-  assert.ok(off.includes('陪伴 · 关：不出声（点一下开）'), '默认关');
+  // 【11-20 m34789】声音统一成一个开关（voice.speak）：没设就是出声；关掉才静音
+  assert.ok(off.includes('陪伴 · 关：✓ 会出声（点一下静音）'), '默认出声');
+  assert.ok(
+    petMenuLabels({ ...idle, speakEnabled: false }).includes('陪伴 · 关：不出声（点一下开）'),
+    '静音时显示不出声',
+  );
   assert.ok(!off.some((label) => label.includes('关掉')), '没开的时候不该有关停项');
 
   const on = petMenuLabels({ ...idle, watch: { running: true, pace: 'dense', speak: true } });
@@ -149,12 +154,14 @@ test('陪伴层（原看护）：标题带状态 + 开关 + 三档节奏 + 出�
     1,
     '同一档位不能既有 ✓ 又无 ✓',
   );
+  // 【11-20 m34789】声音统一成一个开关（voice.speak），没设就是出声
   assert.ok(on.includes('陪伴 · 开（密）：✓ 会出声（点一下静音）'));
   assert.ok(!on.some((label) => label.startsWith('陪伴 · 关：')), '开着时标题不该还是「关」');
 });
 
 test('陪伴层：出声文案说清状态 + 记录目录那一行（11-09 晚 m16399）', () => {
-  const off = petMenuLabels({ ...idle, watch: { running: true, pace: 'normal', speak: false } });
+  // 【11-20 m34789】陪伴的出声项改成读全局 voice.speak（说层那一个闸），不再读 watch.speak
+  const off = petMenuLabels({ ...idle, speakEnabled: false, watch: { running: true, pace: 'normal' } });
   assert.ok(off.includes('陪伴 · 开（正常）：不出声（点一下开）'), '没开声音要写「不出声（点一下开）」');
   assert.ok(
     off.some((label) => label.includes('：看记录目录（打开）…')),
@@ -390,4 +397,25 @@ test('陪伴层一级标题带模式（11-16 m21257）：陪伴 · 全屏/窗口
   };
   assert.match(petStatusText(facts as never), /陪伴：开 正常·窗口/u);
   assert.doesNotMatch(petStatusText({ ...facts, watchMode: 'auto' } as never), /·自动/u, '自动不占字');
+});
+
+
+test('说层（11-20 哥哥 m34789）：出不出声 / 怎么出声 / 音量 / 试一句', () => {
+  const on = petMenuLabels({ ...idle, speakEnabled: true, voicePick: 'edge', voiceVolume: 90 });
+  assert.ok(on.includes('说 · 出声：✓ 出声（点一下静音）'));
+  assert.ok(on.includes('说 · 出声：嗓子 · ✓ Edge：Edge'));
+  assert.ok(on.includes('说 · 出声：嗓子 · ✓ Edge：Windows'));
+  assert.ok(on.includes('说 · 出声：音量 90（点一下小一点）'));
+  assert.ok(on.includes('说 · 出声：试一句'));
+  // 嗓子不许再挂在「听」下面（听只管耳朵）
+  assert.ok(!on.some((label) => label.startsWith('听 · ') && label.includes('嗓子')), '嗓子已搬到说层');
+  const off = petMenuLabels({ ...idle, speakEnabled: false });
+  assert.ok(off.includes('说 · 静音：静音（点一下出声）'));
+  // 解析：三层的标题状态先剥掉，剩下 说：… 才匹配
+  assert.deepEqual(parsePetMenuLabel('说 · 出声：✓ 出声（点一下静音）'), { kind: 'say-toggle' });
+  assert.deepEqual(parsePetMenuLabel('说 · 静音：静音（点一下出声）'), { kind: 'say-toggle' });
+  assert.deepEqual(parsePetMenuLabel('说 · 出声：嗓子 · ✓ Edge：Edge'), { kind: 'voice-set', pick: 'edge' });
+  assert.deepEqual(parsePetMenuLabel('说 · 出声：音量 90（点一下小一点）'), { kind: 'say-volume' });
+  assert.deepEqual(parsePetMenuLabel('说 · 出声：试一句'), { kind: 'speak' });
+  assert.equal(petMenuFeedback({ kind: 'say-toggle' }, { ok: true, message: '静音了（只看不说）' }), '静音了（只看不说）');
 });
