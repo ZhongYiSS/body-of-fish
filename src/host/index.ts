@@ -4110,6 +4110,28 @@ export function apply(ctx: any): void {
       }
       // 哥哥 11-11 m19041：三个模式（自动检测 / 游戏 / 视频）。写进配置，下一张图就按新规则走，
       // 不用重启、也不用重开陪伴（watchSheet 里每张都现读 watchMode()）。
+      // 【0.6 第 4 步 补 · 哥哥 m33124】取景收成一条：点一下 全屏 → 自动 → 窗口 → 全屏
+      case 'watch-mode-cycle': {
+        const nowMode: WatchMode = ((findPetInstance(readAllConfig(configPaths), 'main')?.conf as Record<string, unknown> | undefined)?.watch as Record<string, unknown> | undefined)?.mode as WatchMode | undefined ?? 'auto';
+        const order: WatchMode[] = ['full', 'auto', 'window'];
+        const nextMode = order[(order.indexOf(nowMode) + 1) % order.length];
+        updateUserConfig((raw) => {
+          const section =
+            raw.watch !== null && typeof raw.watch === 'object' ? (raw.watch as Record<string, unknown>) : {};
+          raw.watch = { ...section, mode: nextMode };
+        });
+        refreshPetMenu();
+        result = {
+          ok: true,
+          message:
+            nextMode === 'auto'
+              ? '取景换成「自动」：跟着最前面的窗口截'
+              : nextMode === 'full'
+                ? '取景换成「全屏」：整块屏幕都算'
+                : '取景换成「窗口」：只截当前那个窗口',
+        };
+        break;
+      }
       case 'watch-mode': {
         updateUserConfig((raw) => {
           const section =

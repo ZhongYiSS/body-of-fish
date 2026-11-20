@@ -71,8 +71,7 @@ test('状态二级：只剩 嗓子/联网查/接入（眼睛、歌词、听常�
   const labels = petMenuLabels(idle);
   const stateItems = labels.filter((label) => label.startsWith(STATE_PREFIX));
   assert.deepEqual(stateItems, [
-    // 【0.6 第 4 步】状态层只留「不归看、听那两层」的东西。
-    '状态：嗓子 · 关',
+    // 【0.6 第 4 步 补】嗓子归「听」了，状态层只留不归看/听/陪伴的东西。
     // 11-11 m20199：联网查资料（默认开）
     '状态：联网查 · 开',
     // 11-01 新增：装插件这一项不依赖桥是否连上（新用户第一次就靠它把插件装进 DSH）
@@ -88,22 +87,28 @@ test('状态二级：只剩 嗓子/联网查/接入（眼睛、歌词、听常�
     voice: 'remote',
     watch: { running: true, pace: 'normal' },
   }).filter((label) => label.startsWith(STATE_PREFIX));
-  assert.deepEqual(on, ['状态：嗓子 · 云', '状态：联网查 · 开', '状态：接入 · 装插件到 DSH…']);
+  assert.deepEqual(on, ['状态：联网查 · 开', '状态：接入 · 装插件到 DSH…']);
+  // 嗓子、歌词、听常驻、眼睛都不再占状态层（0.6 第 4 步 补）
+  assert.ok(!on.some((label) => label.includes('嗓子') || label.includes('歌词') || label.includes('眼睛')));
 });
 
 test('看层：取景三档 + 记录目录 + 看图模型 + 一眼看常驻（0.6 第 4 步）', () => {
   const off = petMenuLabels(idle);
-  // 取景三档还在，但挂在「看」下面
-  assert.ok(off.includes('看：全屏') && off.includes('看：窗口'), '三档都在一层里');
-  assert.ok(off.some((label) => label === '看：✓ 自动' || label === '看：自动'), '自动档要在');
+  // 【0.6 第 4 步 补 · 哥哥 m33124】取景收成一条「点一下换下一个」，当前档写在后面
+  assert.ok(off.includes('看：取景 · ✓ 自动'), '取景一条，带当前档');
+  assert.ok(!off.includes('看：全屏') && !off.includes('看：窗口'), '三档不再各占一行');
   assert.ok(off.includes('看：看他看到的（记录目录）…'), '记录目录归「看」');
-  // 看图模型三档，当前那档带 ✓
+  // 看图模型同样收成一条
   assert.ok(off.includes('看：看图 · ✓ 关'), '默认不看图，关那档带 ✓');
-  assert.ok(off.includes('看：看图 · 本地') && off.includes('看：看图 · 云'));
+  assert.equal(off.filter((label) => label.startsWith('看：看图')).length, 1, '看图只有一行');
+  assert.ok(off.includes('看：取景 · ✓ 自动'), '默认取景是自动');
   // 一眼看整组：开关 + 现在看一眼 + 自定义时间
   assert.ok(off.includes('看：常驻 · 关（点一下开）'), '关着的时候第一项就是打开它');
   assert.ok(off.includes('看：常驻 · 现在看一眼'), '要能立刻看一眼');
   assert.ok(off.includes('看：常驻 · 自定义时间…'), '要能开小窗填时间');
+  // 【0.6 第 4 步 补】嗓子搬到「听」层
+  assert.ok(off.some((label) => label.startsWith('听：嗓子 · ')), '嗓子在听层');
+  assert.ok(!off.some((label) => label.startsWith('状态：嗓子')), '状态层不该再有嗓子');
   assert.ok(!off.some((label) => label.startsWith('看一眼')), '旧一级「看一眼」不该再出现');
   assert.ok(!off.some((label) => label.startsWith('取景')), '旧一级「取景」不该再出现');
 
@@ -349,8 +354,7 @@ test('陪伴层一级标题带模式（11-16 m21257）：陪伴 · 全屏/窗口
     on.some((label) => label.startsWith('陪伴 · 开（密）：✓ 开着（点一下关）')),
     '一级标题要写明按「视频」那套盯',
   );
-  assert.ok(on.includes('看：✓ 窗口'));
-  assert.ok(on.includes('看：全屏') && on.includes('看：自动'), '三档都在「看」层');
+  assert.ok(on.includes('看：取景 · ✓ 窗口'), '取景一条，当前档是窗口');
   assert.ok(!on.some((label) => label.startsWith('游戏陪伴')), '改回「陪伴 · 模式」了，旧名一行都不该剩');
 
   // 头里多出来的「· 模式」不影响解析：档位、模式、出声、记录都照样认

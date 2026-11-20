@@ -204,7 +204,7 @@ export function petMenuLabels(state: PetMenuState): string[] {
     // 【11-09 晚 哥哥 m16044】「陪伴 / 看一眼」的开关挪进各自的一级分支，
     //   一级分支标题直接写状态（壳按第一个全角冒号切，冒号前那段就是一级文字），
     //   这样不开状态层就能看见开没开、点一下就能开关。
-    `${STATE_PREFIX}嗓子 · ${state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick)}`,
+    // 【0.6 第 4 步 补】嗓子也搬走（进「听」层）——状态层只剩联网查与接入。
     // 【汐儿 · 11-11 m20199】联网查资料：哥哥说放状态子菜单里、默认开
     `${STATE_PREFIX}联网查 · ${state.searchEnabled === false ? '关' : '开'}`,
     // 接入 DSH（哥哥 11-01：状态层里要有一个「把桌宠接到 DSH」的开关）；
@@ -232,19 +232,13 @@ export function petMenuLabels(state: PetMenuState): string[] {
   //   一级「看一眼」因此消失，壳要按「看」找这一层（sprite.js 的 takeBranch）。
   // 陪伴的取景模式（下面「陪伴」层也用同一份，先提到这里声明）
   const watchModeNow: WatchMode = state.watch?.mode ?? 'auto';
-  for (const mode of WATCH_MODES) {
-    const mark = watchModeNow === mode ? '✓ ' : '';
-    labels.push(`${LOOK_PREFIX}${mark}${watchModeWord(mode)}`);
-  }
+  // 【0.6 第 4 步 补 · 哥哥 m33124】三档不再各占一行，收成一条「点一下换下一个」：
+  //   全屏 → 自动 → 窗口 → 全屏；当前档写在后面，一眼能看到点完会变什么。
+  labels.push(`${LOOK_PREFIX}取景 · ✓ ${watchModeWord(watchModeNow)}`);
   // 记录目录归「看」：它记录的就是按这套取景看到的东西
   labels.push(`${LOOK_PREFIX}看他看到的（记录目录）…`);
-  // 看图模型：本地 / 云 / 关（点一下循环）；标 ✓ 的那档就是现在的
-  {
-    const now = modeWord(state.vision);
-    for (const word of ['本地', '云', '关']) {
-      labels.push(`${LOOK_PREFIX}看图 · ${word === now ? '✓ ' : ''}${word}`);
-    }
-  }
+  // 看图模型：同样收成一条，关 → 本地 → 云 → 关
+  labels.push(`${LOOK_PREFIX}看图 · ✓ ${modeWord(state.vision)}`);
   // 一眼看的常驻开关（原「看一眼 · 开 N 分钟」整组）：
   //   关着也把配的间隔写在一级里，不用进去才知道设的是 2 分钟还是 30 秒。
   const lookTier = shortTier(state.companionIntervalMs);
@@ -259,6 +253,10 @@ export function petMenuLabels(state: PetMenuState): string[] {
 
   // 【0.6 第 4 步】「听」层：耳朵常驻 + 听写模型 + 歌词，全是跟「听」有关的东西。
   //   歌词在这台机器上只有开关（lyric-agent 没有间隔设置，别在菜单里摆一个点不动的假项）。
+  // 嗓子（本地 / 云 / 关）从状态层搬进来：点一下在 关 → 本地 → 云 → 关 之间循环
+  labels.push(
+    `${HEAR_PREFIX}嗓子 · ✓ ${state.voicePick === undefined ? modeWord(state.voice) : voicePickWord(state.voicePick)}`,
+  );
   labels.push(
     `${HEAR_PREFIX}耳朵常驻 · ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
   );
@@ -333,6 +331,8 @@ export type PetMenuAction =
   | { readonly kind: 'watch-voice-toggle' }
   /** 三个模式：自动检测 / 游戏 / 视频（哥哥 11-11 m19041） */
   | { readonly kind: 'watch-mode'; readonly mode: WatchMode }
+  /** 【0.6 第 4 步 补】取景一条循环：全屏 → 自动 → 窗口 → 全屏 */
+  | { readonly kind: 'watch-mode-cycle' }
   /** 打开陪伴现场记录（jsonl + 拼图），哥哥 11-09 晚要看「她到底看了什么」 */
   | { readonly kind: 'watch-open-log' };
 
@@ -411,6 +411,8 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
   // 【0.6 第 4 步】「看」层：取景三档 / 记录目录 / 看图模型 / 一眼看常驻
   if (text.startsWith(LOOK_PREFIX)) {
     const rest = text.slice(LOOK_PREFIX.length).replace(/^✓\s*/u, '').trim();
+    // 取景：一条循环（0.6 第 4 步 补），旧的三档标签继续认
+    if (rest.startsWith('取景')) return { kind: 'watch-mode-cycle' };
     if (rest === '全屏') return { kind: 'watch-mode', mode: 'full' };
     if (rest === '自动') return { kind: 'watch-mode', mode: 'auto' };
     if (rest === '窗口') return { kind: 'watch-mode', mode: 'window' };
@@ -429,6 +431,7 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
   // 【0.6 第 4 步】「听」层
   if (text.startsWith(HEAR_PREFIX)) {
     const rest = text.slice(HEAR_PREFIX.length).replace(/^✓\s*/u, '').trim();
+    if (rest.startsWith('嗓子')) return { kind: 'cycle-voice' };
     if (rest.startsWith('耳朵常驻')) return { kind: 'ear-resident-toggle' };
     if (rest.startsWith('听写模型')) return { kind: 'asr-model' };
     if (rest.startsWith('歌词')) return { kind: 'lyric-toggle' };
@@ -509,6 +512,7 @@ export function petMenuFeedback(
     // 体检 ⑦：耳朵常驻开关，宿主会把「开了/关了」放进 message
     case 'ear-resident-toggle':
     case 'asr-model':
+    case 'watch-mode-cycle':
     case 'cycle-vision':
     case 'cycle-voice':
       return result.message ?? '切换好了';
