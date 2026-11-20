@@ -9,7 +9,7 @@
  *    | 聊天 chat   | ✓   | ✓                | ✓      | ✓(chat)   | ✓         | 自由对话 |
  *    | 陪伴 watch  | ✓   | ✓(模板 {{style}})| ✓      | ✓(watch)  | ✓         | DEFAULT_WATCH_PROMPT |
  *    | 一眼看 look | ✓   | ✓                | ✓      | ✓(look)   | ✓         | companionLookPrompt |
- *    | 说一句 say  | ✓   | ✓                | ✗(只给 6 轮摘要) | ✓(say) | ✓   | sayOncePrompt |
+ *    | 说一句 say  | ✓   | ✓                | ✓(最近 12 条+卡片) | ✓(say) | ✓   | sayOncePrompt |
  *    | 回看细节    | ✗   | ✗                | ✗      | ✗         | 窗口名    | DEFAULT_DETAIL_PROMPT |
  *    | 碎碎念      | ✗   | ✗                | ✗      | ✗         | ✗         | 池子写死，不叫模型 |
  *    | 摘要器      | ✗   | ✗                | 原文   | ✗         | ✗         | 压缩用 |
