@@ -25,7 +25,7 @@ import test from 'node:test';
 
 import { idleText, reasonBlock } from './pipeline/reason.ts';
 import { DEFAULT_WATCH_PROMPT } from './game-talk.ts';
-import { SAY_MAX_CHARS } from './pipeline/style.ts';
+import { MEMORY_USAGE_RULES, SAY_MAX_CHARS } from './pipeline/style.ts';
 
 const code = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8').split('\r\n').join('\n');
 
@@ -80,4 +80,16 @@ test('字数规矩只有一个数：陪伴模板跟 SAY_MAX_CHARS 一致', () =>
 test('回看细节与摘要器不带人设（直答/压缩不该有人格）', () => {
   const detail = code.slice(code.indexOf('function buildDetailPrompt'), code.indexOf('function buildDetailPrompt') + 400);
   assert.ok(!detail.includes('petSystemPrompt'), '回看细节不该拼人设');
+});
+
+test('记忆怎么用：三条规矩一句话都不许少，而且真的拼进了记忆块', () => {
+  const text = MEMORY_USAGE_RULES;
+  // 三种毛病：把背景当他刚说的、硬提旧事、记不清还编
+  assert.ok(text.includes('不是他刚说的话'), '少了「背景≠他刚说的」');
+  assert.ok(text.includes('用得上就提一句'), '少了「相关才提一句」');
+  assert.ok(text.includes('记不清就别编'), '少了「记不清别编」');
+  assert.ok(MEMORY_USAGE_RULES.split('\n').length >= 4, '三条要分行，别挤成一团');
+  // 记忆块第一行必须是它（以前的「（下面是背景…）」单句被它取代了）
+  assert.ok(code.includes('lines.push(MEMORY_USAGE_RULES)'), 'memoryBlockFor 没拼记忆用法');
+  assert.ok(!code.includes('（下面是背景，不是他现在说的话；知道就行，别照念。）'), '旧的那句还留着');
 });

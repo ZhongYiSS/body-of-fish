@@ -251,7 +251,7 @@ import {
   type SpeakPriority,
 } from './core/speak-center';
 import { applyVoicePick, nextVoicePick, pickOf, voicePickWord, type VoicePick } from './core/voice-presets';
-import { STYLE_RULES } from './pipeline/style';
+import { MEMORY_USAGE_RULES, STYLE_RULES } from './pipeline/style';
 import { reasonBlock } from './pipeline/reason';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
 import { createRegistry } from './pipeline/registry';
@@ -4809,7 +4809,8 @@ export function apply(ctx: any): void {
     const picked = pickCards(cards, text, cardInjectCount());
     if (picked.length > 0) void saveCards(touchCards(cards, picked, Date.now())).catch(() => {});
     const lines: string[] = [];
-    if (lines.length === 0) lines.push('（下面是背景，不是他现在说的话；知道就行，别照念。）');
+    // 【11-20 m34441】三种毛病一起治：把背景当他刚说的、硬提旧事、记不清还编。
+    if (lines.length === 0) lines.push(MEMORY_USAGE_RULES);
     if (context.summary !== '') lines.push('【上回说到】' + context.summary);
     if (context.turns.length > 0) {
       lines.push(
