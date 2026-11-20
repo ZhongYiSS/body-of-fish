@@ -252,6 +252,7 @@ import {
 } from './core/speak-center';
 import { applyVoicePick, nextVoicePick, pickOf, voicePickWord, type VoicePick } from './core/voice-presets';
 import { STYLE_RULES } from './pipeline/style';
+import { reasonBlock } from './pipeline/reason';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
 import { createRegistry } from './pipeline/registry';
 import { EAR_SOURCE, earEvent } from './sources/ear';
@@ -1428,7 +1429,13 @@ export function apply(ctx: any): void {
           // 哥哥 11-09：看一眼也走同一个 30 分钟上下文 +「刚看到」，别和对话隔离开
           // 【汐儿 · 11-18 m27977】屏幕想也要知道自己刚说过什么、哥哥刚说过什么，
           // 否则她会对着屏幕反复说同一句（哥哥报的「重复的话」）。
-          const system = petSystemPrompt(now) + (await memoryBlockFor('陪伴')) + (await recentSightBlock()) + contextBlock(live.line);
+          const system =
+            petSystemPrompt(now) +
+            (await memoryBlockFor('陪伴')) +
+            (await recentSightBlock()) +
+            '\n\n' +
+            reasonBlock({ kind: 'watch', idleMs: lastIdleMs }) +
+            contextBlock(live.line);
           const history = await recentMessages();
           const pool =
             now.conf.chatImageEnabled === true
@@ -2484,7 +2491,13 @@ export function apply(ctx: any): void {
       const found = findPetInstance(readAllConfig(configPaths), 'main');
       if (!found) return fail('找不到桌宠配置');
       // 刚看到的那张图本身就是这次的话头；再带上最近 10 分钟的笔记（如果陪伴同时开着）
-      const system = petSystemPrompt(found) + (await memoryBlockFor('看一眼')) + (await recentSightBlock()) + contextBlock(live.line);
+      const system =
+        petSystemPrompt(found) +
+        (await memoryBlockFor('看一眼')) +
+        (await recentSightBlock()) +
+        '\n\n' +
+        reasonBlock({ kind: 'look', idleMs: lastIdleMs }) +
+        contextBlock(live.line);
       const pool =
         found.conf.chatImageEnabled === true
           ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
@@ -3773,7 +3786,13 @@ export function apply(ctx: any): void {
           recentSaid: recentSays,
         });
         const live = await liveContext();
-        const system = petSystemPrompt(found) + '\n\n' + STYLE_RULES + contextBlock(live.line);
+        const system =
+          petSystemPrompt(found) +
+          '\n\n' +
+          STYLE_RULES +
+          '\n\n' +
+          reasonBlock({ kind: 'say', idleMs: lastIdleMs }) +
+          contextBlock(live.line);
         const ask = usesOwnModel(found.conf)
           ? generateChatViaGateway(gatewayFor(found.conf), system, [], prompt, [], 8_000)
           : generateChat(ctx, system, [], prompt, [], configuredModel(found.conf, 'chatModel'));
@@ -4733,10 +4752,14 @@ export function apply(ctx: any): void {
     noteSense(`cards pet +${fresh.length} ${fresh.map((card) => card.text.slice(0, 12)).join(' / ')}`);
   };
 
+  /** 【刚聊过】最多带几条（哥哥 m33631：整卷 3,443 字把人设挤成零头，越聊越像复读机） */
+  const RECENT_TURNS = 12;
+
   /** 这一段的摘要 + 最近几条 + 挑中的卡片，拼成系统提示词末尾的一块 */
   const memoryBlockFor = async (text: string): Promise<string> => {
-    // 【11-18 第 13 条】不传 limit = 整卷（≤5,000 字，换卷时已经卡住），不再只给最近 10 条
-    const [context, cards] = await Promise.all([sessionStore.context(), loadCards()]);
+    // 【11-20 m33631】只带最近 RECENT_TURNS 条 + 摘要：整卷 3,443 字会把 529 字的人设挤成零头，
+    // 她照着旧话复读（「尾巴都打卷了」就是这么来的）。摘要兜住更早的事，条数兜住眼前的连贯。
+    const [context, cards] = await Promise.all([sessionStore.context(RECENT_TURNS), loadCards()]);
     const picked = pickCards(cards, text, cardInjectCount());
     if (picked.length > 0) void saveCards(touchCards(cards, picked, Date.now())).catch(() => {});
     const lines: string[] = [];
@@ -4969,7 +4992,14 @@ export function apply(ctx: any): void {
       // 聊天不看屏幕笔记（哥哥 11-17 m24834）：只带自己的会话上下文 + 卡片
       // 【汐儿 · 11-17 m26171】说话规矩两处共用（聊天 + 陪伴），以前聊天一条没有 → 像客服
       const live = await liveContext();
-      const baseSystem = petSystemPrompt(found) + memoryBlock + '\n\n' + STYLE_RULES + contextBlock(live.line);
+      const baseSystem =
+        petSystemPrompt(found) +
+        memoryBlock +
+        '\n\n' +
+        STYLE_RULES +
+        '\n\n' +
+        reasonBlock({ kind: 'chat', idleMs: lastIdleMs }) +
+        contextBlock(live.line);
       const system = searchOn ? baseSystem + '\n\n' + SEARCH_TOOL_HINT : baseSystem;
       // 配图：开关关闭 → 空池（指令与解析都不介入，与旧行为逐字一致）；目录链按所属条目取。
       // 张数上限（chatImageLimit，0 = 不限制）：整张清单每条消息都要附，截断后费用上限可控。

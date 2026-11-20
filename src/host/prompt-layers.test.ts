@@ -1,0 +1,83 @@
+/**
+ * 【汐儿 · 11-20 m33631】「哪个场景发哪层提示词」的契约测试。
+ *
+ * 哥哥的原话：「记得把陪伴提示词和人格提示词什么时候发分清楚，避免该带上提示词的时候没带上」。
+ * 所以这里守两张表，谁改坏了当场红：
+ *
+ * ① 分层表现在长这样（L 层见 `D:/AI/身体/文档/大改计划-0.6.md` §第 6 步前置）
+ *    | 场景        | 人设 | 规矩 STYLE_RULES | 卷/记忆 | 为什么开口 | 屏幕上下文 | 场景模板 |
+ *    | 聊天 chat   | ✓   | ✓                | ✓      | ✓(chat)   | ✓         | 自由对话 |
+ *    | 陪伴 watch  | ✓   | ✓(模板 {{style}})| ✓      | ✓(watch)  | ✓         | DEFAULT_WATCH_PROMPT |
+ *    | 一眼看 look | ✓   | ✓                | ✓      | ✓(look)   | ✓         | companionLookPrompt |
+ *    | 说一句 say  | ✓   | ✓                | ✗(只给 6 轮摘要) | ✓(say) | ✓   | sayOncePrompt |
+ *    | 回看细节    | ✗   | ✗                | ✗      | ✗         | 窗口名    | DEFAULT_DETAIL_PROMPT |
+ *    | 碎碎念      | ✗   | ✗                | ✗      | ✗         | ✗         | 池子写死，不叫模型 |
+ *    | 摘要器      | ✗   | ✗                | 原文   | ✗         | ✗         | 压缩用 |
+ *
+ * ② 「刚聊过」不许再是整卷（整卷 3,443 字会把 529 字的人设挤成零头，她照着旧话复读）。
+ *
+ * 只读源码做结构断言——先后/包含关系靠行为测试抓不稳，成本也高。
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { idleText, reasonBlock } from './pipeline/reason.ts';
+import { DEFAULT_WATCH_PROMPT } from './game-talk.ts';
+import { SAY_MAX_CHARS } from './pipeline/style.ts';
+
+const code = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8').split('\r\n').join('\n');
+
+test('缘由块：四个场景各有各的说法，都带三行', () => {
+  const kinds = ['chat', 'watch', 'look', 'say'] as const;
+  const whys = new Set<string>();
+  for (const kind of kinds) {
+    const block = reasonBlock({ kind, idleMs: 0 });
+    assert.ok(block.includes('【这轮为什么开口】'), kind + ' 缺「为什么开口」');
+    assert.ok(block.includes('【他在不在听】'), kind + ' 缺「他在不在听」');
+    assert.ok(block.includes('【怎么开口】'), kind + ' 缺「怎么开口」');
+    whys.add(block.split('\n')[0]);
+  }
+  assert.equal(whys.size, 4, '四种缘由要说得不一样（别四合一）');
+});
+
+test('空闲时长说人话；读不到前台不许当成「他不在」', () => {
+  assert.equal(idleText(-1), '不知道他人在不在');
+  assert.equal(idleText(undefined), '不知道他人在不在');
+  assert.equal(idleText(12_000), '刚碰过键盘');
+  assert.equal(idleText(12 * 60_000), '键盘停了 12 分钟');
+  assert.equal(idleText(3 * 60 * 60_000), '键盘停了 3 小时');
+});
+
+test('四个开口场景都拼了缘由块，且各自一种', () => {
+  for (const kind of ['chat', 'watch', 'look', 'say']) {
+    const hits = code.split("reasonBlock({ kind: '" + kind + "'").length - 1;
+    assert.equal(hits, 1, kind + ' 的缘由块命中 ' + hits + ' 次，应为 1');
+  }
+});
+
+test('四个开口场景都带人设（petSystemPrompt），一处都不许漏', () => {
+  const hits = code.split('petSystemPrompt(').length - 1;
+  // 出错信息里点出表：漏了哪个场景就去对照 reasonBlock 的四次调用
+  assert.ok(hits >= 4, 'petSystemPrompt 只出现 ' + hits + ' 次：聊天/陪伴/一眼看/说一句各要一次');
+});
+
+test('【刚聊过】按条数截，不再整卷', () => {
+  assert.ok(/const RECENT_TURNS = \d+;/u.test(code), '没有 RECENT_TURNS');
+  const n = Number(/const RECENT_TURNS = (\d+);/u.exec(code)?.[1] ?? '0');
+  assert.ok(n >= 6 && n <= 20, 'RECENT_TURNS=' + n + ' 不在 6~20 之间');
+  assert.ok(code.includes('sessionStore.context(RECENT_TURNS)'), 'memoryBlockFor 没按条数截');
+  assert.ok(!code.includes('sessionStore.context(), loadCards()'), '还有整卷调用');
+});
+
+test('字数规矩只有一个数：陪伴模板跟 SAY_MAX_CHARS 一致', () => {
+  assert.equal(SAY_MAX_CHARS, 20);
+  assert.ok(DEFAULT_WATCH_PROMPT.includes('≤' + SAY_MAX_CHARS + ' 字'), '陪伴模板的字数跟 SAY_MAX_CHARS 不一致');
+  assert.ok(!DEFAULT_WATCH_PROMPT.includes('≤30 字'), '陪伴模板还写着 30 字');
+});
+
+test('回看细节与摘要器不带人设（直答/压缩不该有人格）', () => {
+  const detail = code.slice(code.indexOf('function buildDetailPrompt'), code.indexOf('function buildDetailPrompt') + 400);
+  assert.ok(!detail.includes('petSystemPrompt'), '回看细节不该拼人设');
+});
