@@ -5468,6 +5468,30 @@ export function apply(ctx: any): void {
     // 哥哥 m00766 定的三条：DSH（或别家程序）要能「让桌宠冒一句话」「让她念出声」「借她的眼睛看图」。
     // 同一份实现住在 core/create-pet-services：进程内走 ctx.get('petApi7340').services，
     // 跨进程走这里 —— 两条入口一份语义，连失败原因都是同一句中文（不各写一套）。
+    // 【汐儿 · 11-20 0.6 第 1 步】听.py 问：「这一句要不要走常驻的耳朵？」
+    // 常驻 = 用户自己开的（ear.resident）或者陪伴正开着（跟陪伴同开同关，哥哥 m31061）。
+    if (rest === 'services/asr') {
+      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      const petId = String(url.searchParams.get('pet') ?? 'main');
+      // 读不到配置（源码形态 / 安装损坏）就当「没开」，别把听.py 卡在 500 上：
+      // 这条路由是内部小问询，退化成老路（每句重起）也不会出错。
+      let manual = false;
+      try {
+        const found = findPetInstance(readAllConfig(configPaths), petId);
+        const earConf = found ? ((found.conf as Record<string, unknown>).ear as Record<string, unknown> | undefined) : undefined;
+        manual = earConf?.resident === true;
+      } catch {
+        manual = false;
+      }
+      const watch = watchRunning();
+      return {
+        kind: 'json',
+        status: 200,
+        obj: { ok: true, resident: manual || watch, manual, watch },
+        headers: { 'cache-control': 'no-cache, no-store' },
+      };
+    }
+
     if (rest === 'services/snapshot' || rest === 'services/bubble' || rest === 'services/voice' || rest === 'services/eyes') {
       const petId = String(url.searchParams.get('pet') ?? 'main');
       const found = findPetInstance(readAllConfig(configPaths), petId);
