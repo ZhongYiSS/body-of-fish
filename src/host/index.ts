@@ -2417,12 +2417,20 @@ export function apply(ctx: any): void {
   const lookPrompt = (windowName: string): string =>
     windowName === '' ? LOOK_DETAIL_PROMPT : `${LOOK_DETAIL_PROMPT}\n（这应该是「${windowName}」窗口的截图。）`;
   const lookOnce = async (): Promise<{ ok: boolean; message?: string }> => {
+    const lookT0 = Date.now();
+    const lookMark = (what: string): void => {
+      noteLog('mind.log', 'look', `${what} +${Date.now() - lookT0}ms`);
+    };
+    lookMark('begin');
     // 【汐儿 · 11-15 23:16】一眼看**不再打断**正在说的话（哥哥定：陪伴、一眼看不该掐语音）。
     touchUser();
     // 【汐儿 · 11-16 晚 m24151】这是哥哥手按的动作：先把「在听 / 在想」撤掉，
     // 否则他按完看一眼，结果那句 high 也会被 earMuted() 挡掉——看着就像「看一眼把语音挤没了」。
     setEarPhase('idle');
     dropHint('think');
+    // 【11-20 m31853】灯要跟着他按下去那一刻亮：一眼看整轮 4~5 秒里，
+    // 截屏 ~0.5 秒 + 识图 2~5 秒 + 生成 1~2 秒，以前灯只在最后一段亮，看着像「没反应，最后闪一下」。
+    pushHint('watch', '【在看】', 'task');
     // 先冒「正在偷看」：截屏 + 识图 + 对话要好几秒，不冒的话哥哥只会觉得「没反应」。
     // 【汐儿 · 11-16】封顶 30 秒；成功说完立刻撤掉（失败那句 18 秒自己会走）。
     const fail = async (message: string): Promise<{ ok: false; message: string }> => {
@@ -2435,11 +2443,13 @@ export function apply(ctx: any): void {
     try {
       await screenCapture.capture();
       const shot = screenCapture.lastShotPath();
+      lookMark('shot');
       if (!shot) return fail('还没截到图');
       const eyes = servicesProvider('main').eyes.available();
       if (!eyes.ready) return fail(`识图接口没配好：${eyes.reason?.message ?? '未知原因'}`);
       const live = await liveContext();
       const seen = await servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(live.title) });
+      lookMark('eyes');
       const description = (seen.text ?? '').trim();
       if (!description) return fail('识图没说出画面');
       // 接入 DSH 开着：身体只说"我看到了什么"，说什么交给会话（哥哥 11-09 选 A）
@@ -2456,6 +2466,7 @@ export function apply(ctx: any): void {
         found.conf.chatImageEnabled === true
           ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
           : [];
+      lookMark('gen');
       const generated = await thinkOnScreen((signal) =>
         usesOwnModel(found.conf)
           ? generateChatViaGateway(
@@ -2501,6 +2512,9 @@ export function apply(ctx: any): void {
       return { ok: true };
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error));
+    } finally {
+      // 兜底：成功时这盏已经在 show() 里灭了，这里只负责失败/提前 return 不留灯。
+      dropHint('watch');
     }
   };
   /**
@@ -2742,14 +2756,13 @@ export function apply(ctx: any): void {
    */
   const thinkOnScreen = async <T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const run = mind.begin('screen', 2);
-    // 【11-18】屏幕想单独一盏灯（文档 9.9 的 think:screen）：看一眼 / 陪伴在动脑子时，界面上要能看出来。
-    // 主想仍然是 ear 那盏「【在想】」——两路分开，谁也盖不掉谁。
-    pushHint('thinkScreen', '【在看】', 'task');
+    // 【11-20 m31853】这盏灯不再由这里点：它在「截屏 + 识图」都做完之后才轮到，
+    // 亮得晚、灭得快（哥哥看到的就是「话快出来了才冒【在看】」）。
+    // 「在看」统一挂在调用方开始那一刻（lookOnce / 陪伴取帧前），这里只登记并发的想。
     try {
       return await fn(run.signal);
     } finally {
       run.end();
-      dropHint('thinkScreen');
     }
   };
   /**
@@ -3227,6 +3240,8 @@ export function apply(ctx: any): void {
         }
         bubbleOwner = { petId, source };
         // 【汐儿 · 11-20 m30910】声音起来了才挂【在说】（和气泡同一个起点）
+        // 【11-20 m31853】同时把「在看」撤掉：她已经在说了，屏幕上不该再挂着「正在看」。
+        dropHint('watch');
         if (spec.text.trim() !== '') pushHint('say', '【在说】', 'task');
         // 【汐儿 · 11-18 m27977】上下文两边同步：她**真说出口**的每句话都在这一刻进卷。
         // 以前只有对话那条路记一次整段（chatWithPet），陪伴 / 一眼看 / 说一句说的话一句都不进卷，
@@ -3691,9 +3706,7 @@ export function apply(ctx: any): void {
     listen: 60_000,
     ear: 60_000,
     think: 90_000,
-    // 【11-18 自查】屏幕想那盏灯也得有兜底：`thinkScreen` 只靠 dropHint 撤，
-    // 万一某次调用永远不结束，界面会一直挂着「【在看】」。
-    thinkScreen: 90_000,
+    // 【在看】这盏（watch）也归这里兜：只有它一条，「陪伴取帧 / 一眼看」共用同一个 id。
     watch: 90_000,
     say: 90_000,
   };
@@ -6997,19 +7010,29 @@ export function apply(ctx: any): void {
                 const obj = state.obj as { pets?: Record<string, unknown> };
                 // 明细事件：谁在说、说了什么；副气泡有哪些行。state 只推「有变化」的那一份摘要。
                 const pets = obj.pets ?? {};
+                // 【11-20 m31853】状态叶子是 `{counter, data}` 信封：明细要读 `data`，
+                // 直接读 `pet.say.text` 永远是 undefined（say 事件永远是空文本、hint 永远是空数组）。
+                const leafData = (leaf: unknown): Record<string, unknown> => {
+                  if (leaf === null || typeof leaf !== 'object') return {};
+                  const box = leaf as { data?: unknown };
+                  const inner = box.data;
+                  if (inner !== null && typeof inner === 'object') return inner as Record<string, unknown>;
+                  return leaf as Record<string, unknown>;
+                };
                 for (const [petId, rawPet] of Object.entries(pets)) {
                   if (rawPet === null || typeof rawPet !== 'object') continue;
-                  const pet = rawPet as { say?: Record<string, unknown>; hint?: { items?: unknown } };
-                  const said = pet.say ?? {};
+                  const pet = rawPet as { say?: unknown; hint?: unknown };
+                  const said = leafData(pet.say);
                   const sayKey = JSON.stringify([said.text ?? '', said.image ?? '', said.duration ?? 0]);
                   if (lastSay.get(petId) !== sayKey) {
                     lastSay.set(petId, sayKey);
                     emit('say', JSON.stringify({ pet: petId, text: said.text ?? '', image: said.image, duration: said.duration }));
                   }
-                  const hintKey = JSON.stringify(pet.hint?.items ?? []);
+                  const hintItems = leafData(pet.hint).items ?? [];
+                  const hintKey = JSON.stringify(hintItems);
                   if (lastHint.get(petId) !== hintKey) {
                     lastHint.set(petId, hintKey);
-                    emit('hint', JSON.stringify({ pet: petId, items: pet.hint?.items ?? [] }));
+                    emit('hint', JSON.stringify({ pet: petId, items: hintItems }));
                   }
                 }
                 const text = JSON.stringify(state.obj);
@@ -7017,9 +7040,16 @@ export function apply(ctx: any): void {
                 last = text;
                 emit('state', text);
               };
-              void push();
+              const safePush = (why: string): void => {
+                void push().catch((error: unknown) => {
+                  noteBubble(
+                    `sse-push-fail why=${why} ${error instanceof Error ? error.message : String(error)}`,
+                  );
+                });
+              };
+              safePush('open');
               const tick = setInterval(() => {
-                void push();
+                safePush('tick');
               }, 1_000);
               tick.unref?.();
               const beat = setInterval(() => {
