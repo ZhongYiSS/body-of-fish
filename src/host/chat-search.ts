@@ -17,7 +17,7 @@
  *
  * 三条边界（沿用 web-search）：图永不上传、只搜文字、搜不到就说没查到。
  */
-import { searchWeb, type SearchHit, type SearchResult } from './web-search';
+import { searchWeb, type SearchHit, type SearchProvider, type SearchResult } from './web-search';
 
 /** 拼进 system 的工具说明：只在「联网查」开着时加。标记必须一眼能认，且不像正常文本。 */
 export const SEARCH_TOOL_HINT = [
@@ -49,6 +49,8 @@ export interface ChatSearchDeps {
   readonly search?: (query: string, timeoutMs: number, signal?: AbortSignal) => Promise<SearchResult>;
   /** 搜一次的预算，默认 2000ms */
   readonly searchBudgetMs?: number;
+  /** 【汐儿 · 11-22 m35769】这一轮用哪条搜索源；每次真搜之前调一次，改了设置立刻生效 */
+  readonly provider?: () => SearchProvider;
   readonly now?: () => number;
 }
 
@@ -145,7 +147,11 @@ export function createSearchRunner(deps: ChatSearchDeps = {}): SearchRunner {
   const search =
     deps.search ??
     ((query: string, timeoutMs: number, signal?: AbortSignal): Promise<SearchResult> =>
-      searchWeb(query, { timeoutMs, ...(signal === undefined ? {} : { signal }) }).catch(
+      searchWeb(query, {
+        timeoutMs,
+        ...(deps.provider === undefined ? {} : { provider: deps.provider() }),
+        ...(signal === undefined ? {} : { signal }),
+      }).catch(
         (): SearchResult => ({ ok: false, engine: 'none', query, hits: [], ms: 0, reason: 'thrown' }),
       ));
   const cache = new Map<string, { at: number; ttl: number; result: SearchResult }>();

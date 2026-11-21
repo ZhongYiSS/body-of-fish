@@ -96,6 +96,38 @@ test('earResident：耳朵常驻开关（顶层 ear.resident，默认关）', ()
   assert.equal(viewOf(next).earResident, true);
 });
 
+test('搜索来源：默认免费、可切 DeepSeek、地址与模型可填、key 只报有没有（11-22 m35769）', () => {
+  // 默认免费（哥哥定：默认设置就选免费）
+  assert.equal(viewOf({}).searchProvider, 'free');
+  assert.equal(viewOf({ search: { provider: 'deepseek' } }).searchProvider, 'deepseek');
+  // key 不回显，只报「有没有填过」
+  assert.equal(viewOf({}).hasSearchApiKey, false);
+  assert.equal(viewOf({ search: { apiKey: 'sk-x' } }).hasSearchApiKey, true);
+  assert.equal((viewOf({ search: { apiKey: 'sk-x' } }) as unknown as Record<string, unknown>).searchApiKey, undefined);
+
+  // 切来源 + 填地址/模型：其它字段（enabled）不许丢
+  const patched = applyPatch(
+    { search: { enabled: true, provider: 'free' } },
+    validatePetSettings({
+      searchProvider: 'deepseek',
+      searchBaseUrl: 'https://api.deepseek.com',
+      searchModel: 'deepseek-chat',
+    }),
+  );
+  assert.deepEqual(patched.search, {
+    enabled: true,
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+  });
+  // 空串 = 不改（和密钥同口径）；要清 key 只能显式勾
+  const kept = applyPatch({ search: { apiKey: 'sk-x', baseUrl: 'https://a.example' } }, validatePetSettings({ searchApiKey: '', searchBaseUrl: '' }));
+  assert.equal((kept.search as Record<string, unknown>).apiKey, 'sk-x');
+  assert.equal((kept.search as Record<string, unknown>).baseUrl, 'https://a.example');
+  const cleared = applyPatch({ search: { apiKey: 'sk-x' } }, validatePetSettings({ clearSearchApiKey: true }));
+  assert.equal((cleared.search as Record<string, unknown>).apiKey, '');
+});
+
 test('whisperIntervalMin：间隔只认 eventsRefreshSec.whisper 这一份（分钟进、秒出）', () => {
   // 没写 → 60 秒 = 1 分钟（和陪伴的节奏接壤，11-01 定）
   assert.equal(viewOf({}).whisperIntervalMin, 1);

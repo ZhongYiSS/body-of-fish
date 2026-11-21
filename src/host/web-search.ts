@@ -27,7 +27,7 @@ export interface SearchHit {
 
 export interface SearchResult {
   readonly ok: boolean;
-  readonly engine: 'baidu' | 'sogou' | 'so360' | 'bing' | 'none';
+  readonly engine: 'baidu' | 'sogou' | 'so360' | 'bing' | 'deepseek' | 'none';
   readonly query: string;
   readonly hits: readonly SearchHit[];
   readonly ms: number;
@@ -252,14 +252,101 @@ async function fetchText(
  * 百度查几次就要人机验证（11-11 实测），所以它排最后，被挡也算正常跳过。
  * **不抛异常**：陪伴这条路上任何失败都只是「这轮没有资料」。
  */
+export interface SearchProvider {
+  /** free = 抓搜索引擎的结果页（免费，只有标题 + 短摘要）；deepseek = DeepSeek 搜索 API（要 key，摘要 600~800 字） */
+  readonly kind: 'free' | 'deepseek';
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  /** 兼容别家的搜索接口时能填（DeepSeek 自己的搜索不吃 model） */
+  readonly model?: string;
+}
+
+export interface SearchWebOptions {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  /** 搜索来源：给了 deepseek 就先走它，失败再落回免费那条 */
+  provider?: SearchProvider;
+}
+
+/**
+ * DeepSeek 搜索 API（官方文档 2026-11-22 查：`POST https://api.deepseek.com/v1/tools/search`）。
+ * 返回每条带 `summary`（600~800 字，给模型读的）比抓网页的标题摘要强得多；$0.75/千次成功请求。
+ * 兼容别家：地址能改，`model` 只是留给兼容服务，DeepSeek 自己不认。
+ */
+export async function searchDeepSeek(
+  query: string,
+  options: SearchProvider & { count?: number; timeoutMs?: number; fetchImpl?: typeof fetch; signal?: AbortSignal },
+): Promise<SearchResult> {
+  const q = String(query ?? '').trim();
+  const t0 = Date.now();
+  if (q === '') return { ok: false, engine: 'none', query: q, hits: [], ms: 0, reason: 'empty-query' };
+  if (options.apiKey.trim() === '') return { ok: false, engine: 'none', query: q, hits: [], ms: 0, reason: 'no-key' };
+  const base = (options.baseUrl.trim() === '' ? 'https://api.deepseek.com' : options.baseUrl.trim()).replace(/\/+$/u, '');
+  const url = /\/v1$/u.test(base) ? `${base}/tools/search` : `${base}/v1/tools/search`;
+  const timeoutMs = options.timeoutMs ?? SEARCH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
+  try {
+    const res = await (options.fetchImpl ?? fetch)(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${options.apiKey.trim()}`,
+      },
+      body: JSON.stringify({ query: q, count: options.count ?? MAX_HITS }),
+      signal,
+    });
+    if (!res.ok) {
+      return { ok: false, engine: 'none', query: q, hits: [], ms: Date.now() - t0, reason: `http-${res.status}` };
+    }
+    const body = (await res.json()) as { results?: unknown };
+    const list = Array.isArray(body.results) ? body.results : [];
+    const hits: SearchHit[] = [];
+    for (const raw of list) {
+      if (raw === null || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const title = typeof item.title === 'string' ? item.title.trim() : '';
+      // summary 是给模型看的 600~800 字；没有就退到 snippet（100~200 字）
+      const long = typeof item.summary === 'string' && item.summary.trim() !== '' ? item.summary.trim() : '';
+      const short = typeof item.snippet === 'string' ? item.snippet.trim() : '';
+      const text = long !== '' ? long : short;
+      if (title === '' || text === '') continue;
+      hits.push({ title, snippet: text });
+      if (hits.length >= MAX_HITS) break;
+    }
+    if (hits.length === 0) {
+      return { ok: false, engine: 'none', query: q, hits: [], ms: Date.now() - t0, reason: 'no-hits' };
+    }
+    return { ok: true, engine: 'deepseek', query: q, hits, ms: Date.now() - t0 };
+  } catch (error) {
+    const reason = controller.signal.aborted ? 'timeout' : error instanceof Error ? error.message : String(error);
+    return { ok: false, engine: 'none', query: q, hits: [], ms: Date.now() - t0, reason };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function searchWeb(
   query: string,
-  options: { timeoutMs?: number; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+  options: SearchWebOptions = {},
 ): Promise<SearchResult> {
   const q = String(query ?? '').trim();
   const timeoutMs = options.timeoutMs ?? SEARCH_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? fetch;
   if (q === '') return { ok: false, engine: 'none', query: q, hits: [], ms: 0, reason: 'empty-query' };
+  // 【汐儿 · 11-22 m35769】哥哥嫌免费爬虫搜得差：切到 DeepSeek 搜索就先用它；
+  // 它挂了（没网、欠费、超时）再落回下面这条免费路，别让她这轮什么都没查到。
+  if (options.provider?.kind === 'deepseek' && options.provider.apiKey.trim() !== '') {
+    const paid = await searchDeepSeek(q, {
+      ...options.provider,
+      timeoutMs: Math.min(timeoutMs, 2500),
+      fetchImpl,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    if (paid.ok) return paid;
+  }
   const t0 = Date.now();
   const engines: { engine: 'baidu' | 'sogou' | 'so360' | 'bing'; url: string; parse: (html: string) => SearchHit[] }[] = [
     {

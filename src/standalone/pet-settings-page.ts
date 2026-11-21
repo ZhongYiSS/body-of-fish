@@ -128,6 +128,14 @@ export const petSettingsPage = `<!doctype html>
 <div class="pair"><label for="contextRollChars">换卷字数（800–20000，越小记得越细）</label><input id="contextRollChars" type="number" min="800" max="20000" step="100"></div>
 <div class="pair"><label for="contextCardInject">每次注入几张卡片（1–20）</label><input id="contextCardInject" type="number" min="1" max="20" step="1"></div>
 <div class="pair"><label for="mouthQueueMax">嘴边最多排几条（1–10）</label><input id="mouthQueueMax" type="number" min="1" max="10" step="1"></div>
+<fieldset><legend>联网查（搜索）</legend>
+<div class="pair"><label for="searchProvider">搜索来源</label><select id="searchProvider"><option value="free">免费（抓搜索引擎结果页）</option><option value="deepseek">DeepSeek 搜索（要 key，一条能带六七百字摘要）</option></select></div>
+<div class="pair"><label for="searchBaseUrl">接口地址（留空 = https://api.deepseek.com）</label><input id="searchBaseUrl" type="url" maxlength="2048" placeholder="https://api.deepseek.com"></div>
+<div class="pair"><label for="searchApiKey">key</label><input id="searchApiKey" type="password" autocomplete="off" maxlength="8192" placeholder="留空 = 保留已保存的那把"><span id="search-key-state" class="hint">没填过</span></div>
+<div class="pair"><label for="searchModel">模型（选填，只给兼容别家接口用）</label><input id="searchModel" type="text" maxlength="200" placeholder="DeepSeek 自己不用填"></div>
+<label class="check"><input id="clearSearchApiKey" type="checkbox"> 清掉搜索用的 key</label>
+<p class="hint"><b>免费</b>是抓必应 / 搜狗 / 360 的结果页，只拿得到标题和一两句摘要——看着「答不对」通常就是这个原因。<b>DeepSeek 搜索</b>走官方 <code>/v1/tools/search</code>，每条结果带 600~800 字长摘要和相关度打分，按次计费（约 0.005 元一次）；没填 key 时自动按免费跑，不会卡住。</p>
+</fieldset>
 <fieldset><legend>耳朵（听写）</legend>
 <label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
 <p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
@@ -379,9 +387,17 @@ export const petSettingsScript = `
       'visionBaseUrl', 'voiceHeaders', 'ttsHeaders', 'voiceMode', 'voiceProtocol', 'voiceEndpoint', 'voiceModel', 'voiceBaseUrl',
       'voiceRefAudio', 'voicePromptText', 'voiceVolume', 'voiceStaleSec', 'voiceGapMs',
       'contextRollChars', 'contextCardInject', 'mouthQueueMax',
+      'searchBaseUrl', 'searchModel',
       'earHotkey', 'peekHotkey', 'sayHotkey']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
+    // 联网查的来源 + 「key 有没有填过」（key 本身不回显，输入框清空、清空勾选框复位）
+    const sourceSel = get('searchProvider');
+    if (sourceSel) sourceSel.value = data.searchProvider === 'deepseek' ? 'deepseek' : 'free';
+    const searchState = get('search-key-state');
+    if (searchState) searchState.textContent = data.hasSearchApiKey === true ? '已保存 · 不回显' : '没填过（按免费跑）';
+    const searchKeyInput = get('searchApiKey'); if (searchKeyInput) searchKeyInput.value = '';
+    const clearSearch = get('clearSearchApiKey'); if (clearSearch) clearSearch.checked = false;
     // 嗓子四块：先把四份草稿装好，再按当前那块铺到控件上
     seedVoiceDraft(data);
     // 密钥不回显：只报「有没有」，输入框清空，勾选框复位
@@ -499,6 +515,11 @@ export const petSettingsScript = `
       // 快捷键：留空 = 用默认（Alt+T / Alt+G / Alt+S），写成空串交给后端删键
       earHotkey: get('earHotkey').value.trim(), peekHotkey: get('peekHotkey').value.trim(),
       sayHotkey: get('sayHotkey').value.trim(),
+      // 联网查的来源（11-22 m35769）：来源 + 地址 + 模型，key 只在非空时提交（空 = 保留）
+      searchProvider: get('searchProvider') ? get('searchProvider').value : undefined,
+      searchBaseUrl: get('searchBaseUrl') ? get('searchBaseUrl').value.trim() : undefined,
+      searchModel: get('searchModel') ? get('searchModel').value.trim() : undefined,
+      clearSearchApiKey: get('clearSearchApiKey') ? get('clearSearchApiKey').checked : undefined,
       watchPrompt: get('watchPrompt') ? get('watchPrompt').value : undefined,
       watchMode: get('watchMode') ? get('watchMode').value : undefined,
       watchWindowHwnd: get('watchWindowHwnd') ? Number(get('watchWindowHwnd').value) : undefined,
@@ -511,6 +532,8 @@ export const petSettingsScript = `
     // 密钥只在非空时提交（空 = 保留已保存的那把）
     const visionKey = get('visionApiKey').value; if (visionKey) body.visionApiKey = visionKey;
     const voiceKey = get('voiceApiKey').value; if (voiceKey) body.voiceApiKey = voiceKey;
+    const searchKeyEl = get('searchApiKey');
+    if (searchKeyEl && searchKeyEl.value) body.searchApiKey = searchKeyEl.value;
     // 嗓子四块：当前这块 + 四块的草稿一起送（服务端按 pick 套用，别块的字段不丢）
     saveVoiceInputs();
     body.voicePick = voicePickNow;
