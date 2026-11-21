@@ -4479,6 +4479,9 @@ export function apply(ctx: any): void {
       companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
       lyricRunning: lyricAgent !== null,
       earResident: earResident(),
+      // 状态层「联网查 · 开/关」：菜单标签读的就是这个字段（11-22 自测发现漏传 → 点了开关
+      // 配置真变了、标签却永远显示「开」，看着像点了没反应）
+      searchEnabled: searchEnabled(),
       // 状态那一层的「嗓子 / 眼睛」要显示当前后端（关/本地/云），读的是同一条 model 配置
       vision: backendWordOf(parseModelConfig(whisperConf.model).vision),
       voice: backendWordOf(parseModelConfig(whisperConf.model).tts),

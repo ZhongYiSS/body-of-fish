@@ -238,6 +238,29 @@ function ensureDaemon() {
 let lastHotkeyAt = 0;
 let hotkeyFired = false;
 
+/**
+ * 按键当下就让她闭嘴，不等 python 起。
+ * 【汐儿 · 11-22 m35406】哥哥报「一定要一句说完才能打断」：原来打断只写在 听.py 的 rec_start 里，
+ * 而 python 是按键那一刻才拉起的（冷启 1~2 秒），再叠 urllib 的 3 秒超时 —— 按键到闭嘴能拖 3 秒，
+ * ear.log 里实测 15:44:42 按键 → 15:44:45 stop-loud 超时。这里 fire-and-forget，失败不影响录音。
+ */
+function stopLoudNow() {
+  try {
+    void fetch(petBase() + '/stop-loud?pet=main', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(process.env.DSH_PET_API_TOKEN ? { 'x-dsh-pet-token': process.env.DSH_PET_API_TOKEN } : {}),
+      },
+      body: '{}',
+    })
+      .then((res) => appendEvent('stop-loud-now', String(res.status)))
+      .catch((e) => appendEvent('stop-loud-now-error', e && e.message ? e.message : String(e)));
+  } catch (e) {
+    appendEvent('stop-loud-now-error', e && e.message ? e.message : String(e));
+  }
+}
+
 function toggle() {
   const now = Date.now();
   if (now - lastHotkeyAt > 400) hotkeyFired = false;
@@ -245,6 +268,8 @@ function toggle() {
   if (hotkeyFired) return;
   hotkeyFired = true;
   appendEvent('hotkey', '');
+  // 开始说话这一下先掐掉她正在念的（正在录的那一下按停不必再掐）
+  if (earPhaseNow !== 'listen') stopLoudNow();
   if (!ensureDaemon()) return;
   if (!child || !child.stdin || !child.stdin.writable) {
     log('管道没准备好，这次按了不算');
