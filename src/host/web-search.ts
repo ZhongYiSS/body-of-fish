@@ -19,10 +19,20 @@
  * **11-11 补的实情**：百度连着查几次就吐「百度安全验证」（1438 字节的壳页），
  * 所以顺序改成 **360 → 搜狗 → 百度**，并且认「被挡」这件事（短页面 / 验证页直接跳过）；
  * 标题里的「下载 / 最新版 / 免费 / 安装包」这类门户标题也筛掉，不然塞进提示词全是垃圾。
+ *
+ * **11-22 哥哥 m36168 定的第三件事**：免费搜索要「读得到内容」。做法是
+ * 360 只认 `li.res-list`（真广告是 `e-newsl-box`，压根不在里面）→ 解 `so.com/link` 跳转壳 →
+ * 并发抓前 2 页抽正文（≥300 字才用，否则退回标题+摘要）。实测 0.5~1.4 秒拿到 900~1200 字真内容。
  */
 export interface SearchHit {
   readonly title: string;
   readonly snippet: string;
+  /** 真地址（有它才谈得上抓正文）；360 给的是 so.com/link 跳转壳，抓之前要先解开 */
+  readonly url?: string;
+  /** 站点域名（360 的 <cite>）：同域只留一条，日志里也好看 */
+  readonly site?: string;
+  /** 抓到的正文（≤800 字）；没有就退回 snippet —— 哥哥 11-22 要「免费也能读到内容」 */
+  readonly text?: string;
 }
 
 export interface SearchResult {
@@ -48,6 +58,17 @@ export interface LookupOutcome {
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 const SEARCH_TIMEOUT_MS = 6000;
 const MAX_HITS = 6;
+/**
+ * 【汐儿 · 11-22 m36168】免费搜索只拿 33~97 字摘要，哥哥嫌「抓不到内容」。
+ * 实测（5 个查询）：解跳 + 并发抓 2 页 + 抽正文 = 0.5~1.4 秒，2/2 能拿到 900~1200 字真内容。
+ * 所以给「读正文」一条独立预算：单页 1.5 秒、最多 2 页、≥300 字才算数，拿不到就退回标题+摘要。
+ */
+const PAGE_PICK = 2;
+const PAGE_TIMEOUT_MS = 1500;
+const PAGE_MIN_CHARS = 300;
+const PAGE_MAX_CHARS = 800;
+/** 视频/直播站的「正文」全是导航和推荐，跳过（实测虎牙抽出来是「王者荣耀 英雄联盟 和平精英…」） */
+const PAGE_HOST_SKIP = /(?:^|\.)(?:huya|douyin|youtube|bilibili|iqiyi|youku|twitch|kuaishou|v\.qq)\.(?:com|tv)$/u;
 
 /** 这些进程就算前台也跟「游戏」无关：别把 Chrome 当游戏名去搜 */
 const NOT_A_GAME = [
@@ -189,19 +210,53 @@ export function parseBing(html: string): SearchHit[] {
   return dedupe(out);
 }
 
-/** 360 结果页：h3.res-title 标题 + p.res-desc 摘要（摘要里带日期前缀，去掉） */
+/** 360 自家的产品页：抓进去也抽不到正文（AI 摘要页、图片、文库、知道、快搜内容农场） */
+const SO360_SELF_HOST = /^(?:ai|image|video|wenku|wenda|info|hao|m|mip|mipcdn)\.so\.com$|(?:^|\.)360kuai\.com$|^e\.360\.cn$/u;
+/** 360 塞在结果里的推荐位/信息流：不是搜索结果，标题长这样 */
+const SO360_NOISE_TITLE = /短视频大全|360图片|360文库|相关搜索|其他人还搜了|相关游戏|相关软件|反馈$/u;
+
+/**
+ * 360 结果页（11-22 起是首选引擎）：**只认 `li.res-list`**。
+ *
+ * 为什么要这么死板：360 的真广告是 `e-newsl-box` 那种整块推广（带「广告」字样），
+ * 它压根不在 res-list 里；而 res-list 里混着「其他人还搜了 / 360图片 / 短视频大全 / 相关搜索·反馈」
+ * ——按 h3 一把抓会把它们全当结果（老实现就是这么错的，哥哥说的「抓到广告」多半是这些）。
+ * 顺带把 url 和 site 留下：有 url 才能抓正文，有 site 才能同域只留一条。
+ */
 export function parseSo360(html: string): SearchHit[] {
   const out: SearchHit[] = [];
-  const re = /<h3[^>]*>([\s\S]*?)<\/h3>/gu;
+  const seen = new Set<string>();
+  const re = /<li[^>]*class="[^"]*\bres-list\b[^"]*"[^>]*>([\s\S]*?)<\/li>/giu;
   let match: RegExpExecArray | null;
   while ((match = re.exec(html)) !== null) {
-    const title = stripHtml(match[1] ?? '');
-    if (title.length < 2) continue;
-    const after = html.slice(re.lastIndex, re.lastIndex + 1500);
-    const abstract = /<p[^>]*class="[^"]*res-desc[^"]*"[^>]*>([\s\S]*?)<\/p>/u.exec(after)
-      ?? /<span[^>]*data-result-summary[^>]*>([\s\S]*?)<\/span>/u.exec(after);
-    const snippet = abstract ? stripHtml(abstract[1] ?? '').replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*[-·–]\s*/u, '') : '';
-    out.push({ title: title.slice(0, 80), snippet: snippet.slice(0, 120) });
+    const block = match[1] ?? '';
+    const titlePart = /<h3[^>]*>([\s\S]*?)<\/h3>/u.exec(block);
+    if (titlePart === null) continue;
+    const title = stripHtml(titlePart[1] ?? '');
+    if (title.length < 2 || SO360_NOISE_TITLE.test(title)) continue;
+    const anchorPart = /<a[^>]+href="([^"]+)"/u.exec(block);
+    const url = anchorPart === null ? '' : (anchorPart[1] ?? '').replace(/&amp;/gu, '&');
+    if (url !== '' && !/^https?:/u.test(url)) continue;
+    const citePart = /<cite[^>]*>([\s\S]*?)<\/cite>/u.exec(block);
+    const site = citePart === null
+      ? ''
+      : stripHtml(citePart[1] ?? '').replace(/^https?:\/\//u, '').replace(/\/.*$/u, '').replace(/\s+/gu, '');
+    if (site !== '' && SO360_SELF_HOST.test(site)) continue;
+    if (site !== '') {
+      if (seen.has(site)) continue;
+      seen.add(site);
+    }
+    const descPart = /<p[^>]*class="[^"]*res-desc[^"]*"[^>]*>([\s\S]*?)<\/p>/u.exec(block)
+      ?? /<span[^>]*data-result-summary[^>]*>([\s\S]*?)<\/span>/u.exec(block);
+    const snippet = descPart === null
+      ? ''
+      : stripHtml(descPart[1] ?? '').replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*[-·–]\s*/u, '');
+    out.push({
+      title: title.slice(0, 80),
+      snippet: snippet.slice(0, 120),
+      ...(url === '' ? {} : { url }),
+      ...(site === '' ? {} : { site }),
+    });
     if (out.length >= MAX_HITS) break;
   }
   return dedupe(out);
@@ -248,7 +303,115 @@ async function fetchText(
 }
 
 /**
- * 搜一次。360 → 搜狗 → 百度；抽不到标题就换下一家，全空就回 `ok:false`（调用方当没查）。
+ * 把一整页 HTML 剥成「像正文的几行」。
+ * 只留 ≥24 字的行（导航、按钮、版权那种短句直接丢），最多 `maxChars` 字。
+ * 实测这条规则对中关村在线/值得买/游侠网/9game 都能抽出真正的正文段。
+ */
+export function pageText(html: string, maxChars = PAGE_MAX_CHARS): string {
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/giu, ' ')
+    .replace(/<style[\s\S]*?<\/style>/giu, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/giu, ' ')
+    .replace(/<header[\s\S]*?<\/header>/giu, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/giu, ' ')
+    .replace(/<!--[\s\S]*?-->/gu, ' ')
+    .replace(/<\/(?:p|div|li|h[1-6]|br|tr|section|article)>/giu, '\n')
+    .replace(/<[^>]+>/gu, ' ');
+  const plain = text
+    .replace(/&(?:nbsp|ensp|emsp|thinsp);/giu, ' ')
+    .replace(/&amp;/gu, '&')
+    .replace(/&lt;/gu, '<')
+    .replace(/&gt;/gu, '>')
+    .replace(/&quot;/gu, '"');
+  // 中文页才有「按空格切成一串短词」的导航行；英文正文本来就按空格分，别误杀
+  const cjk = (plain.match(/[\u4e00-\u9fff]/gu) ?? []).length;
+  const chinese = cjk / Math.max(1, plain.length) > 0.05;
+  const kept: string[] = [];
+  for (const raw of plain.split('\n')) {
+    const line = raw.replace(/[ \t\u00a0]+/gu, ' ').trim();
+    if (line.length < 24) continue;
+    // 「・ 《Fate/stay night》中文免安装版」这类相关链接的列表项：不是正文
+    if (/^[・·•|]/u.test(line)) continue;
+    if (chinese) {
+      const tokens = line.split(/\s+/u).filter((token) => token !== '');
+      const compact = line.replace(/\s+/gu, '').length;
+      // 「页游大全 今日开服 页游新闻 测试表 厂商黄页」：段多、每段还短 → 导航条
+      if (tokens.length >= 5 && compact / tokens.length < 6) continue;
+    }
+    if (kept[kept.length - 1] === line) continue;
+    kept.push(line);
+  }
+  return kept.join('\n').slice(0, maxChars);
+}
+
+/** 360 的 href 是 `so.com/link?m=…` 跳转壳（正文就一行 `window.location.replace("真地址")`），先解开 */
+async function resolveSoLink(
+  url: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!/^https?:\/\/(?:www\.)?so\.com\/link\?/u.test(url)) return url;
+  try {
+    const html = await fetchText(url, Math.min(timeoutMs, 2500), fetchImpl, signal);
+    const found = /location\.replace\("([^"]+)"\)/u.exec(html) ?? /URL='([^']+)'/u.exec(html);
+    return found === null ? '' : (found[1] ?? '').replace(/&amp;/gu, '&');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 给前两条结果补正文。**永不抛**：抓不到就是没有 text，调用方退回标题 + 摘要。
+ * 只挑 2 条、并发、每条 1.5 秒上限 —— 实测最坏 1.4 秒，最好 0.15 秒。
+ */
+async function readPages(
+  hits: readonly SearchHit[],
+  options: { timeoutMs: number; fetchImpl: typeof fetch; signal?: AbortSignal },
+): Promise<SearchHit[]> {
+  const picks: number[] = [];
+  for (let i = 0; i < hits.length && picks.length < PAGE_PICK; i += 1) {
+    const url = hits[i]?.url ?? '';
+    if (url === '') continue;
+    let host = '';
+    try {
+      host = new URL(url).host.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (PAGE_HOST_SKIP.test(host)) continue;
+    picks.push(i);
+  }
+  if (picks.length === 0) return [...hits];
+
+  const bodies = await Promise.all(
+    picks.map(async (index): Promise<string> => {
+      const real = await resolveSoLink(hits[index]?.url ?? '', options.timeoutMs, options.fetchImpl, options.signal);
+      if (real === '') return '';
+      try {
+        const html = await fetchText(real, options.timeoutMs, options.fetchImpl, options.signal);
+        const body = pageText(html);
+        return body.length >= PAGE_MIN_CHARS ? body : '';
+      } catch {
+        return '';
+      }
+    }),
+  );
+
+  const out = [...hits];
+  picks.forEach((index, order) => {
+    const body = bodies[order] ?? '';
+    const hit = out[index];
+    if (body !== '' && hit !== undefined) out[index] = { ...hit, text: body };
+  });
+  return out;
+}
+
+/**
+ * 搜一次。**360 → 搜狗 → Bing → 百度**；抽不到标题就换下一家，全空就回 `ok:false`（调用方当没查）。
+ *
+ * 11-22 哥哥实测后定的顺序：Bing 中国版对中文长尾查询经常给垃圾（查「泰拉瑞亚 1.4.5」回「泰」字字典），
+ * 360 三个查询全对，所以 Bing 从首选降成兜底。拿到的结果还会顺手补正文（见 readPages）。
  * 百度查几次就要人机验证（11-11 实测），所以它排最后，被挡也算正常跳过。
  * **不抛异常**：陪伴这条路上任何失败都只是「这轮没有资料」。
  */
@@ -349,13 +512,13 @@ export async function searchWeb(
   }
   const t0 = Date.now();
   const engines: { engine: 'baidu' | 'sogou' | 'so360' | 'bing'; url: string; parse: (html: string) => SearchHit[] }[] = [
+    { engine: 'so360', url: `https://www.so.com/s?q=${encodeURIComponent(q)}`, parse: parseSo360 },
+    { engine: 'sogou', url: `https://www.sogou.com/web?query=${encodeURIComponent(q)}`, parse: parseSogou },
     {
       engine: 'bing',
       url: `https://cn.bing.com/search?q=${encodeURIComponent(q)}&mkt=zh-CN&setlang=zh-Hans`,
       parse: parseBing,
     },
-    { engine: 'sogou', url: `https://www.sogou.com/web?query=${encodeURIComponent(q)}`, parse: parseSogou },
-    { engine: 'so360', url: `https://www.so.com/s?q=${encodeURIComponent(q)}`, parse: parseSo360 },
     { engine: 'baidu', url: `https://www.baidu.com/s?wd=${encodeURIComponent(q)}`, parse: parseBaidu },
   ];
   let lastReason = 'no-hits';
@@ -380,7 +543,12 @@ export async function searchWeb(
       }
       const rich = hits.filter((hit) => hit.snippet.length >= 12);
       if (rich.length > 0) {
-        return { ok: true, engine: item.engine, query: q, hits: rich, ms: Date.now() - t0 };
+        const filled = await readPages(rich, {
+          timeoutMs: Math.min(timeoutMs, PAGE_TIMEOUT_MS),
+          fetchImpl,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        });
+        return { ok: true, engine: item.engine, query: q, hits: filled, ms: Date.now() - t0 };
       }
       if (spare === null) spare = { engine: item.engine, hits };
       lastReason = 'no-snippet';
@@ -394,9 +562,20 @@ export async function searchWeb(
   return { ok: false, engine: 'none', query: q, hits: [], ms: Date.now() - t0, reason: lastReason };
 }
 
-/** 把搜到的标题压成一行给提示词用（最多 4 条、总共 ~220 字，别把上下文吃光） */
+/**
+ * 把搜到的资料压成一段给提示词用。
+ * 有正文（11-22 起）就给前两条的正文各 420 字、总 900 字；
+ * 没正文就退回老样子：4 条标题 + 摘要，总 240 字（别把上下文吃光）。
+ */
 export function wikiLine(result: SearchResult): string {
   if (!result.ok || result.hits.length === 0) return '';
+  const rich = result.hits.filter((hit) => (hit.text ?? '').length >= PAGE_MIN_CHARS).slice(0, 2);
+  if (rich.length > 0) {
+    return rich
+      .map((hit) => `- ${hit.title}：\n${(hit.text ?? '').slice(0, 420)}`)
+      .join('\n')
+      .slice(0, 900);
+  }
   const picked = result.hits.slice(0, 4).map((hit) => {
     const brief = hit.snippet === '' ? '' : `：${hit.snippet}`;
     return `- ${hit.title}${brief}`;
