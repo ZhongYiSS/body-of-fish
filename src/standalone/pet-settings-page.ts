@@ -58,12 +58,13 @@ export const petSettingsPage = `<!doctype html>
 <button id="profile-rename" class="profile-mini" type="button">改名</button>
 <button id="profile-remove" class="profile-mini" type="button">删除这套</button>
 </div>
-<p class="hint" id="profile-hint" hidden>一套方案 = 对话 + 看图 + 声音的整套设置。点页签就换（换之前会先把这一套的改动存回去）；新的一套从当前设置复制出来。</p>
+<p class="hint" id="profile-hint" hidden>一套方案 = 对话 + 看图 + 声音的整套设置（联网查那块单独存，不跟方案走）。点页签就换（换之前会先把这一套的改动存回去）；新的一套从当前设置复制出来。</p>
 <fieldset class="model-section"><legend>模型（联网）</legend>
 <div class="mtabs" role="tablist">
 <button class="mtab is-on" type="button" data-mtab="chat">对话模型</button>
 <button class="mtab" type="button" data-mtab="vision">看图</button>
 <button class="mtab" type="button" data-mtab="voice">声音</button>
+<button class="mtab" type="button" data-mtab="search">联网查</button>
 </div>
 <div class="mpane is-on" data-mpane="chat">
 <div class="pair"><label for="protocol">接口协议</label><select id="protocol" name="protocol"><option value="openai-compatible">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select></div>
@@ -122,20 +123,23 @@ export const petSettingsPage = `<!doctype html>
 <textarea id="ttsHeaders" rows="3" maxlength="4000" spellcheck="false" placeholder="x-whatever-key: 值"></textarea>
 <p class="hint">GPT-SoVITS 靠「参考音 + 它说的那句话」定音色，两个都要填、且必须对得上；标准接口不用管这两栏。「Windows 自带」离线免费、是机器音；「Edge 在线」不用填地址和 key、要联网。云端时接口地址与密钥可以单独填，留空就沿用对话模型那一份。</p>
 </div>
-</fieldset>
-</div>
-<div class="gpane" data-gpane="more">
-<div class="pair"><label for="contextRollChars">换卷字数（800–20000，越小记得越细）</label><input id="contextRollChars" type="number" min="800" max="20000" step="100"></div>
-<div class="pair"><label for="contextCardInject">每次注入几张卡片（1–20）</label><input id="contextCardInject" type="number" min="1" max="20" step="1"></div>
-<div class="pair"><label for="mouthQueueMax">嘴边最多排几条（1–10）</label><input id="mouthQueueMax" type="number" min="1" max="10" step="1"></div>
+<div class="mpane" data-mpane="search">
 <fieldset><legend>联网查（搜索）</legend>
 <div class="pair"><label for="searchProvider">搜索来源</label><select id="searchProvider"><option value="free">免费（抓搜索引擎结果页）</option><option value="deepseek">DeepSeek 搜索（要 key，一条能带六七百字摘要）</option></select></div>
 <div class="pair"><label for="searchBaseUrl">接口地址（留空 = https://api.deepseek.com）</label><input id="searchBaseUrl" type="url" maxlength="2048" placeholder="https://api.deepseek.com"></div>
 <div class="pair"><label for="searchApiKey">key</label><input id="searchApiKey" type="password" autocomplete="off" maxlength="8192" placeholder="留空 = 保留已保存的那把"><span id="search-key-state" class="hint">没填过</span></div>
 <div class="pair"><label for="searchModel">模型（选填，只给兼容别家接口用）</label><input id="searchModel" type="text" maxlength="200" placeholder="DeepSeek 自己不用填"></div>
 <label class="check"><input id="clearSearchApiKey" type="checkbox"> 清掉搜索用的 key</label>
-<p class="hint"><b>免费</b>是抓必应 / 搜狗 / 360 的结果页，只拿得到标题和一两句摘要——看着「答不对」通常就是这个原因。<b>DeepSeek 搜索</b>走官方 <code>/v1/tools/search</code>，每条结果带 600~800 字长摘要和相关度打分，按次计费（约 0.005 元一次）；没填 key 时自动按免费跑，不会卡住。</p>
+<p class="hint"><b>免费</b>是抓必应 / 搜狗 / 360 的结果页（现在 360 优先、会点进前两条读正文），实在抓不到正文才只剩标题和一两句摘要。<b>DeepSeek 搜索</b>走官方 <code>/v1/tools/search</code>，每条结果带 600~800 字长摘要和相关度打分，按次计费（约 0.005 元一次）；没填 key 时自动按免费跑，不会卡住。</p>
+<p class="hint">这块跟「模型方案」不联动：切方案不会改搜索来源和 key。</p>
 </fieldset>
+</div>
+</fieldset>
+</div>
+<div class="gpane" data-gpane="more">
+<div class="pair"><label for="contextRollChars">换卷字数（800–20000，越小记得越细）</label><input id="contextRollChars" type="number" min="800" max="20000" step="100"></div>
+<div class="pair"><label for="contextCardInject">每次注入几张卡片（1–20）</label><input id="contextCardInject" type="number" min="1" max="20" step="1"></div>
+<div class="pair"><label for="mouthQueueMax">嘴边最多排几条（1–10）</label><input id="mouthQueueMax" type="number" min="1" max="10" step="1"></div>
 <fieldset><legend>耳朵（听写）</legend>
 <label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
 <p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
