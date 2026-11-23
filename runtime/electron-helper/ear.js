@@ -16,17 +16,18 @@ const { spawn } = require('node:child_process');
 const { existsSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 
-const PYTHON = 'D:\\AI\\GPT-SoVITS\\.venv\\Scripts\\python.exe';
-const SCRIPT = 'D:\\AI\\工具箱\\听.py';
+const PYTHON = (process.env.DSH_PET_PYTHON || 'D:\\AI\\GPT-SoVITS\\.venv\\Scripts\\python.exe').trim();
+const SCRIPT = (process.env.DSH_PET_EAR_SCRIPT || 'D:\\AI\\工具箱\\听.py').trim();
 const HOTKEY = 'Alt+T';
 /** 「看一眼」的默认热键（10-29 加）：和「听」一样可在设置页改 */
 const PEEK_HOTKEY = 'Alt+G';
 /** 「说一句」的默认热键（10-30 加）：等价于点右键菜单「声音 → 说一句」 */
 const SAY_HOTKEY = 'Alt+S';
 /** 装好/失败都写一份状态：helper 的 stdout 走宿主管道、看不到，落盘才验得了 */
-const STATUS_FILE = 'D:\\AI\\存档\\临时\\桌宠\\ear-status.json';
+const LOG_DIR = (process.env.DSH_PET_LOG_DIR || path.join(process.env.TEMP || process.env.TMP || '.', 'dsh-pet-logs')).trim();
+const STATUS_FILE = path.join(LOG_DIR, 'ear-status.json');
 /** 「听」的事件流水（按热键、录音、识别、回话），排查用 */
-const EVENT_LOG = 'D:\\AI\\存档\\临时\\桌宠\\ear.log';
+const EVENT_LOG = path.join(LOG_DIR, 'ear.log');
 /** 热键改在哪：设置页写的就是这个文件（陪伴插件的 companion.json）；测的时候可用 env 换掉 */
 const CONFIG_FILE =
   process.env.DSH_PET_EAR_CONFIG || 'C:\\Users\\hb109\\.dsh\\plugins\\dsh-pet-extras\\companion.json';
