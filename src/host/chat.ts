@@ -32,10 +32,22 @@ import { supportsReasoningOff } from './llm-reasoning';
 import { extractChatImage, memeCatalog, type MemeEntry } from './memes';
 import { modelCandidates, modelLabel, type ModelRef } from './model-selection';
 import { takeReadySentences } from './say-split';
+import type { ScreenImageBlock, ScreenImageDataBlock } from './screen-image';
+import type { TokenUsage } from './core/token-usage';
+
+/** 能随对话一起交给模型的图片块：插件模式带附件引用（attachment），独立模式带字节（data） */
+export type ChatImagePart = ScreenImageBlock | ScreenImageDataBlock;
+
+/** 看上去像「接口不收图」的失败（独立模式无法预先知道模型收不收图，只能照这个判据退纯文字） */
+function looksLikeImageRejection(message?: string): boolean {
+  if (message === undefined || message === '') return false;
+  return /image|vision|modal|图片|不支持|400|422/iu.test(message);
+}
 
 /** 生成失败原因（与 shared/whisper.ts 的 WhisperState 失败分支同构） */
 export type ChatGenerateResult =
-  | { ok: true; text: string; image?: string }
+  /** usage 只在网关拿到供应商真实 token 数时出现；DSH 会话后端没有，别补假数。 */
+  | { ok: true; text: string; image?: string; usage?: TokenUsage }
   | { ok: false; reason: 'provider-missing' | 'generate-error'; message?: string };
 
 /** 记忆中的一条消息（与 shared/chat.ts 的 ChatMessage 同构） */
@@ -78,6 +90,11 @@ export async function generateChat(
   userText: string,
   pool: MemeEntry[] = [],
   preferred?: ModelRef,
+  /**
+   * 一起交给模型的图片（「真发图」开关打开时才有；空 = 纯文本，与旧行为逐字一致）。
+   * 模型不支持看图时由 dsh-llm 自己过滤掉，文字照常到，所以这里不做能力判断。
+   */
+  images: readonly ChatImagePart[] = [],
 ): Promise<ChatGenerateResult> {
   // 候选链：配置的模型优先 → 当前对话的模型兜底（chatModel 留空时链上只有后者，与旧版逐字一致）
   const candidates = modelCandidates(ctx, preferred);
@@ -93,7 +110,7 @@ export async function generateChat(
   // 兜底文案与失败分支同源，避免两处字面量漂移
   let last: ChatGenerateResult = { ok: false, reason: 'generate-error', message: noTextReason(undefined) };
   for (const [i, sel] of candidates.entries()) {
-    const result = await generateWith(ctx, llm, sel, system, history, userText, pool);
+    const result = await generateWith(ctx, llm, sel, system, history, userText, pool, images);
     if (result.ok) return result;
     last = result;
     // 回落要留痕：配的模型没生效时能在日志里看到原因（否则"我明明配了 A，怎么还是用 B"没法查）
@@ -101,6 +118,16 @@ export async function generateChat(
       console.warn(
         `dsh-pet: 对话用 ${modelLabel(sel)} 生成失败（${result.message ?? result.reason}），回落到 ${modelLabel(candidates[i + 1])}`,
       );
+    }
+  }
+  // 独立模式（自己填 key）不知道模型收不收图：带图那次被接口拒了，就**退成纯文字再跑一遍**——
+  // 不能因为一张图把整句话丢掉。只在这种「像图片被拒」的失败上重试，鉴权/限流别瞎试。
+  if (images.length > 0 && !last.ok && last.reason === 'generate-error' && looksLikeImageRejection(last.message)) {
+    console.warn('dsh-pet: 模型不收图，退回纯文字重试一次');
+    for (const sel of candidates) {
+      const result = await generateWith(ctx, llm, sel, system, history, userText, pool, []);
+      if (result.ok) return result;
+      last = result;
     }
   }
   return last;
@@ -115,6 +142,7 @@ async function generateWith(
   history: ChatMemoryMessage[],
   userText: string,
   pool: MemeEntry[],
+  images: readonly ChatImagePart[] = [],
 ): Promise<ChatGenerateResult> {
   // 历史 → dsh-llm 消息：user 经 createUserMessage（plugin 来源），assistant 经 createAssistantMessage
   const historyMessages = history.map((m) =>
@@ -145,7 +173,9 @@ async function generateWith(
     messages: [
       ...historyMessages,
       createUserMessage({
-        content: [{ type: 'text', text: userText }],
+        // 图挂在文字后面：文字是这次的话头（含「刚才看了一眼屏幕」那段描述），
+        // 图是佐证。模型不支持看图时 dsh-llm 只丢图、文字照样进上下文。
+        content: [{ type: 'text', text: userText }, ...images] as never,
         source: { kind: 'user' },
       }),
     ],
@@ -192,9 +222,10 @@ async function generateWith(
 export async function generateChatViaGateway(
   gateway: {
     chat(request: {
-      messages: Array<{ role: 'system' | 'user' | 'assistant'; text: string }>;
+      /** 【11-25 任务 5】带图时给最后那条 user 消息一个本地绝对路径，网关会读成 data URL */
+      messages: Array<{ role: 'system' | 'user' | 'assistant'; text: string; image?: string }>;
       signal?: AbortSignal;
-    }): AsyncIterable<{ type: string; text?: string; error?: { message: string } }>;
+    }): AsyncIterable<{ type: string; text?: string; usage?: TokenUsage; error?: { message: string } }>;
   },
   system: string,
   history: ChatMemoryMessage[],
@@ -208,6 +239,11 @@ export async function generateChatViaGateway(
    * 不传 = 老行为，一字不差。
    */
   onSentence?: (line: string) => void,
+  /**
+   * 【11-25 任务 5】「真发图」：这一轮的提问要不要连着一张截图一起发（本地绝对路径）。
+   * 后端不收图时网关自己会退成纯文本再发一次，这里不用管。
+   */
+  imagePath?: string,
 ): Promise<ChatGenerateResult> {
   const wantImage = pool.length > 0;
   // 【汐儿 · 11-10】配图清单进 system，user 正文保持纯文本（原先拼在用户那句尾巴上，
@@ -216,6 +252,8 @@ export async function generateChatViaGateway(
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = externalSignal === undefined ? timeout : AbortSignal.any([timeout, externalSignal]);
   let text = '';
+  /** 网关 done 帧带回来的真实 usage；没有就 undefined。 */
+  let usage: TokenUsage | undefined;
   // 已经把哪几句报出去了（语气词并句会让边界后移，所以按「已报条数」而不是按内容去重）
   let emitted = 0;
   const report = (final: boolean): void => {
@@ -237,7 +275,11 @@ export async function generateChatViaGateway(
       messages: [
         { role: 'system', text: systemContent },
         ...history.map((m) => ({ role: m.role, text: m.content })),
-        { role: 'user', text: userText },
+        {
+          role: 'user',
+          text: userText,
+          ...(typeof imagePath === 'string' && imagePath !== '' ? { image: imagePath } : {}),
+        },
       ],
       signal,
     })) {
@@ -246,6 +288,7 @@ export async function generateChatViaGateway(
         // 边收边报：末段不算（还会继续长），只看已经带句末标点的那几句
         report(false);
       }
+      if (frame.type === 'done' && frame.usage !== undefined) usage = frame.usage;
       if (frame.type === 'error') {
         return { ok: false, reason: 'generate-error', message: frame.error?.message ?? '网关调用失败' };
       }
@@ -256,7 +299,13 @@ export async function generateChatViaGateway(
   report(true);
   text = text.trim();
   if (!text) return { ok: false, reason: 'generate-error', message: '模型回了空话' };
-  if (!wantImage) return { ok: true, text };
+  const success = (resultText: string, image?: string): ChatGenerateResult => ({
+    ok: true,
+    text: resultText,
+    ...(image === undefined ? {} : { image }),
+    ...(usage === undefined ? {} : { usage }),
+  });
+  if (!wantImage) return success(text);
   const picked = extractChatImage(text, pool);
-  return picked.image ? { ok: true, text: picked.text, image: picked.image } : { ok: true, text: picked.text };
+  return picked.image ? success(picked.text, picked.image) : success(picked.text);
 }

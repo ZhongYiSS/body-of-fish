@@ -256,6 +256,30 @@ describe('companion —— 出错与收尾', () => {
     assert.deepEqual(calls.bubbles[0].opts, { image: '得意' });
   });
 
+  test('start/stop 成对通知宿主：重复 start/stop 不重复记账', () => {
+    const { deps } = harness();
+    let starts = 0;
+    let stops = 0;
+    deps.onStart = () => {
+      starts += 1;
+    };
+    deps.onStop = () => {
+      stops += 1;
+    };
+    const pet = createCompanion(deps);
+    pet.start();
+    pet.start();
+    assert.equal(starts, 1);
+    pet.stop();
+    pet.stop();
+    assert.equal(stops, 1);
+    assert.equal(pet.status().running, false);
+    pet.start();
+    assert.equal(starts, 2, '停完还能再开，owner 重新 acquire');
+    pet.stop();
+    assert.equal(stops, 2);
+  });
+
   test('stop() 后 tickOnce() 返回 skipped，且不再截图', async () => {
     const { calls, deps } = harness();
     const pet = createCompanion(deps);

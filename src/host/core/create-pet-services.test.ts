@@ -18,6 +18,7 @@ function fakeCore(outcome: SayOutcome = { ok: true }): {
     say(input: SayInput): SayOutcome;
     state(): PollState;
     writePetSection(petId: string, name: string, data: unknown): void;
+    clearSay(petId: string, path?: string): void;
   };
   said: SayInput[];
   written: Array<{ petId: string; name: string; data: unknown }>;
@@ -33,6 +34,9 @@ function fakeCore(outcome: SayOutcome = { ok: true }): {
       state: () => CORE_STATE as unknown as PollState,
       writePetSection(petId, name, data) {
         written.push({ petId, name, data });
+      },
+      clearSay(petId) {
+        written.push({ petId, name: 'say', data: { clear: true } });
       },
     },
     said,

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { applyPatch, createPetSettingsService, validatePetSettings, viewOf } from './pet-settings.ts';
+import { applyPatch, createPetSettingsService, PetConfigConflictError, PetConfigUnreadableError, validatePetSettings, viewOf } from './pet-settings.ts';
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'dsh-pet-settings-'));
@@ -96,6 +96,41 @@ test('earResident：耳朵常驻开关（顶层 ear.resident，默认关）', ()
   assert.equal(viewOf(next).earResident, true);
 });
 
+test('听写：本地/联网、地址、模型、key 只报有没有；空 key 保留、勾选才清', () => {
+  const view = viewOf({
+    ear: { resident: true, inputDevice: '麦克风 (K3)' },
+    asr: { mode: 'remote', localRoot: 'D:/models', localModel: 'D:/models/whisper-small', baseUrl: 'https://a.example/v1', model: 'whisper-x', apiKey: 'sk-old' },
+  });
+  assert.equal(view.earInputDevice, '麦克风 (K3)');
+  assert.equal(view.asrMode, 'remote');
+  assert.equal(view.asrLocalRoot, 'D:/models');
+  assert.equal(view.asrLocalModel, 'D:/models/whisper-small');
+  assert.equal(view.asrBaseUrl, 'https://a.example/v1');
+  assert.equal(view.asrModel, 'whisper-x');
+  assert.equal(view.hasAsrApiKey, true);
+  assert.equal((view as unknown as Record<string, unknown>).asrApiKey, undefined);
+
+  const next = applyPatch(
+    { ear: { resident: true, note: 'keep' }, asr: { mode: 'local', apiKey: 'sk-old', note: 'keep' } },
+    validatePetSettings({
+      earInputDevice: '耳机', asrMode: 'remote', asrLocalRoot: 'D:/m', asrLocalModel: 'D:/m/w',
+      asrBaseUrl: 'https://b.example/v1', asrModel: 'whisper-y',
+    }),
+  );
+  assert.equal((next.ear as Record<string, unknown>).inputDevice, '耳机');
+  assert.equal((next.ear as Record<string, unknown>).resident, true);
+  assert.equal((next.ear as Record<string, unknown>).note, 'keep');
+  assert.deepEqual(next.asr, {
+    mode: 'remote', localRoot: 'D:/m', localModel: 'D:/m/w',
+    baseUrl: 'https://b.example/v1', model: 'whisper-y', apiKey: 'sk-old', note: 'keep',
+  });
+
+  const kept = applyPatch({ asr: { apiKey: 'sk-old' } }, validatePetSettings({ asrApiKey: '' }));
+  assert.equal((kept.asr as Record<string, unknown>).apiKey, 'sk-old');
+  const cleared = applyPatch({ asr: { apiKey: 'sk-old' } }, validatePetSettings({ clearAsrApiKey: true }));
+  assert.equal((cleared.asr as Record<string, unknown>).apiKey, undefined);
+});
+
 test('搜索来源：默认免费、可切 DeepSeek、地址与模型可填、key 只报有没有（11-22 m35769）', () => {
   // 默认免费（哥哥定：默认设置就选免费）
   assert.equal(viewOf({}).searchProvider, 'free');
@@ -120,10 +155,10 @@ test('搜索来源：默认免费、可切 DeepSeek、地址与模型可填、ke
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
   });
-  // 空串 = 不改（和密钥同口径）；要清 key 只能显式勾
+  // 密钥不回显，空串 = 不改（要清 key 只能显式勾）；地址是看得见的值，清空 = 回默认
   const kept = applyPatch({ search: { apiKey: 'sk-x', baseUrl: 'https://a.example' } }, validatePetSettings({ searchApiKey: '', searchBaseUrl: '' }));
   assert.equal((kept.search as Record<string, unknown>).apiKey, 'sk-x');
-  assert.equal((kept.search as Record<string, unknown>).baseUrl, 'https://a.example');
+  assert.equal((kept.search as Record<string, unknown>).baseUrl, undefined);
   const cleared = applyPatch({ search: { apiKey: 'sk-x' } }, validatePetSettings({ clearSearchApiKey: true }));
   assert.equal((cleared.search as Record<string, unknown>).apiKey, '');
 });
@@ -237,9 +272,34 @@ test('createPetSettingsService：保留已有配置里的其他键，坏 JSON �
     assert.equal(onDisk.pets[0].size, 600);
 
     writeFileSync(file, '{ 这不是 JSON');
+    // 读：坏文件也能打开页面（默认值兜底），不能白屏
     assert.equal(service.getSettings().size, 580);
-    await service.saveSettings({ size: 500 });
-    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pets[0].size, 500);
+    // 写：读不出来就拒绝保存（409），绝不按空对象重建把用户手写的段抹掉
+    await assert.rejects(service.saveSettings({ size: 500 }), PetConfigUnreadableError);
+    assert.equal(readFileSync(file, 'utf8'), '{ 这不是 JSON');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('版本判据：页面看到的那份被改过就拒存（双开设置页不互相覆盖）', async () => {
+  const dir = tempDir();
+  try {
+    const file = join(dir, 'main-config.jsonc');
+    const service = createPetSettingsService(file);
+    const first = await service.saveSettings({ name: '甲' });
+    const revision = String(first.revision);
+    assert.equal(service.getSettings().revision, revision);
+    // 页面 A 还拿着旧 revision，期间页面 B 先存了一次
+    await service.saveSettings({ size: 700 });
+    await assert.rejects(service.saveSettings({ name: '乙', baseRevision: revision }), PetConfigConflictError);
+    assert.equal(service.getSettings().name, '甲');
+    // 刷新后拿到最新 revision 就能存
+    const saved = await service.saveSettings({ name: '乙', baseRevision: String(service.getSettings().revision) });
+    assert.equal(saved.name, '乙');
+    // 不带 baseRevision 的老调用方照旧能存（不强制）
+    await service.saveSettings({ name: '丙' });
+    assert.equal(service.getSettings().name, '丙');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -357,16 +417,21 @@ test('设置页：脚本是合法 JS（写进字符串时别混进 TS 语法）'
 });
 
 // 【汐儿 · 11-11 m19834】B站登录信息：设置页填一次，存进宠物配置的 subtitle.sessData
-test('B站 SESSDATA：回显、保存、清空', () => {
+test('B站 SESSDATA：不回显、保存、勾选清除', () => {
   assert.equal(viewOf({}).subtitleSessData, '');
+  assert.equal(viewOf({}).hasSubtitleSessData, false);
   const saved = applyPatch({}, { subtitleSessData: ' SESSDATA=abc; bili_jct=def ' });
   const section = saved.subtitle as Record<string, unknown>;
   assert.equal(section.sessData, 'SESSDATA=abc; bili_jct=def');
-  assert.equal(viewOf(saved as never).subtitleSessData, 'SESSDATA=abc; bili_jct=def');
-  // 不改这块的时候别把它冲掉
-  const other = applyPatch(saved as never, { name: '小蓝' });
+  // 登录态不回显：只报「有没有填过」，页面用占位符提示
+  const view = viewOf(saved as never);
+  assert.equal(view.subtitleSessData, '');
+  assert.equal(view.hasSubtitleSessData, true);
+  // 不改这块的时候别把它冲掉（空串 = 不改）
+  const other = applyPatch(saved as never, { name: '小蓝', subtitleSessData: '' });
   assert.equal((other.subtitle as Record<string, unknown>).sessData, 'SESSDATA=abc; bili_jct=def');
-  const cleared = applyPatch(saved as never, { subtitleSessData: '' });
+  // 清空要显式勾：不勾永远清不掉
+  const cleared = applyPatch(saved as never, { clearSubtitleSessData: true });
   assert.equal((cleared.subtitle as Record<string, unknown>).sessData, '');
 });
 
@@ -393,9 +458,49 @@ test('设置页：大项页签与音量滑杆都在，默认只开一页', () =>
     assert.ok(petSettingsPage.includes('data-gtab="' + pane + '"'), '缺页签 ' + pane);
     assert.ok(petSettingsPage.includes('data-gpane="' + pane + '"'), '缺面板 ' + pane);
   }
+  assert.equal(petSettingsPage.includes('data-gtab="ear"'), false, '听写已并进模型，不应再有独立听页签');
+  assert.equal(petSettingsPage.includes('data-gpane="ear"'), false, '不应再有独立听面板');
   assert.ok(petSettingsPage.includes('id="voiceVolume"'));
   assert.equal((petSettingsPage.match(/class="gpane is-on"/g) ?? []).length, 1);
   assert.ok(petSettingsScript.includes('function showPane('));
+});
+
+test('设置页：麦克风/常驻/试听在「模型→听写」，打断表在「其他」', () => {
+  const model = petSettingsPage.indexOf('data-gpane="model"');
+  const more = petSettingsPage.indexOf('data-gpane="more"');
+  const asr = petSettingsPage.indexOf('data-mpane="asr"');
+  const search = petSettingsPage.indexOf('data-mpane="search"');
+  assert.ok(model >= 0 && asr > model, '听写子页应在模型页里');
+  assert.ok(search > asr, '听写子页应在联网查之前');
+  assert.ok(petSettingsPage.includes('data-mtab="asr">听写</button>'), '听写页签要写清楚是听写');
+  assert.ok(petSettingsPage.includes('id="asr-current"'), '缺当前听写模型提示');
+  for (const id of ['earResident', 'earInputDevice', 'ear-test', 'ear-test-audio', 'ear-test-text']) {
+    const at = petSettingsPage.indexOf(`id="${id}"`);
+    assert.ok(at > asr && at < search, `${id} 应落在模型→听写里`);
+  }
+  const hotkeyAt = petSettingsPage.indexOf('id="earHotkey"');
+  assert.ok(hotkeyAt > more, 'earHotkey 应留在「其他」的全局快捷键里');
+  assert.ok(petSettingsScript.includes("'earHotkey'"), '回填名单缺 earHotkey');
+  const ruleAt = petSettingsPage.indexOf('打断规则（只读）');
+  const watch = petSettingsPage.indexOf('data-gpane="watch"');
+  assert.ok(ruleAt > more && ruleAt < watch, '打断表应放在「其他」页');
+  const gpaneList = petSettingsScript.match(/const GPANES = \[([^\]]+)\]/)?.[0] ?? '';
+  assert.match(gpaneList, /'model'/, '模型页签不在 GPANES 里');
+  assert.doesNotMatch(gpaneList, /'ear'/, '听页签已移除，GPANES 不应再收 ear');
+});
+
+// 默认配置的 8/4/2 必须满足 input[type=number] 的 step，否则 reportValidity 会拦住整页保存
+test('设置页：陪伴累计秒的默认值满足输入步长', () => {
+  for (const id of ['watchCalmIntegralSec', 'watchNormalIntegralSec', 'watchDenseIntegralSec']) {
+    const at = petSettingsPage.indexOf('id="' + id + '"');
+    assert.ok(at >= 0, '缺控件 ' + id);
+    const tag = petSettingsPage.slice(at, petSettingsPage.indexOf('>', at) + 1);
+    const min = Number(tag.match(/min="([0-9.]+)"/)?.[1] ?? 0);
+    const step = Number(tag.match(/step="([0-9.]+)"/)?.[1] ?? 1);
+    for (const value of [8, 4, 2]) {
+      assert.ok(Math.abs((value - min) / step - Math.round((value - min) / step)) < 1e-9, id + ' 的 step 不接受 ' + value);
+    }
+  }
 });
 
 // 【汐儿 · 11-16】只 `new Function` 编译挡不住「初始化时读未初始化的 const」这种错：
@@ -539,7 +644,7 @@ test('设置页里有这三个控件，且都在「其他」页签', () => {
   for (const id of ['contextRollChars', 'contextCardInject', 'mouthQueueMax']) {
     assert.ok(petSettingsPage.includes(`id="${id}"`), `页面缺控件 ${id}`);
     assert.ok(petSettingsScript.includes(`'${id}'`), `回填名单缺 ${id}`);
-    assert.ok(petSettingsScript.includes(`${id}: Number(get('${id}').value)`), `提交体缺 ${id}`);
+    assert.ok(petSettingsScript.includes(`${id}: numOrUndef('${id}')`), `提交体缺 ${id}`);
   }
   const more = petSettingsPage.indexOf('data-gpane="more"');
   assert.ok(more >= 0);
@@ -606,3 +711,66 @@ test('设置页有「清除地址」两个勾选框，并进提交体', () => {
     assert.ok(petSettingsScript.includes(`${id}: get('${id}').checked`), `提交体缺 ${id}`);
   }
 });
+
+test('看一眼按住等话：默认开、能关、关掉能读回来（顶层 look.holdForSpeech）', () => {
+  // 配置里没写 → 默认开（与 assets/config.jsonc 的 look.holdForSpeech 一致）
+  assert.equal(viewOf({}).lookHoldForSpeech, true);
+  assert.equal(viewOf({ look: { holdForSpeech: false } }).lookHoldForSpeech, false);
+  // 写进去只动 holdForSpeech，look 段别的键不许丢
+  const next = applyPatch({ look: { holdForSpeech: true, keep: 1 } }, validatePetSettings({ lookHoldForSpeech: false }));
+  assert.deepEqual(next.look, { holdForSpeech: false, keep: 1 });
+  assert.equal(viewOf(next).lookHoldForSpeech, false);
+});
+
+test('设置页：看图页签里有「看一眼先按住」的勾选', () => {
+  const visionAt = petSettingsPage.indexOf('data-mpane="vision"');
+  const voiceAt = petSettingsPage.indexOf('data-mpane="voice"');
+  const boxAt = petSettingsPage.indexOf('id="lookHoldForSpeech"');
+  assert.ok(visionAt > 0 && voiceAt > visionAt, '找看图面板');
+  assert.ok(boxAt > visionAt && boxAt < voiceAt, '勾选要落在看图画板里');
+});
+test('真发图：默认关、能开、开着能读回来（顶层 look.sendImage）', () => {
+  // 配置里没写 → 默认关（与 assets/config.jsonc 的 look.sendImage 一致）
+  assert.equal(viewOf({}).lookSendImage, false);
+  assert.equal(viewOf({ look: { sendImage: true } }).lookSendImage, true);
+  // 只动 sendImage，look 段别的键不许丢
+  const next = applyPatch({ look: { holdForSpeech: false, keep: 1 } }, validatePetSettings({ lookSendImage: true }));
+  assert.deepEqual(next.look, { holdForSpeech: false, keep: 1, sendImage: true });
+  assert.equal(viewOf(next).lookSendImage, true);
+});
+
+test('看图直接用对话模型：默认关、能开、开着能读回来（顶层 look.visionWithChat）', () => {
+  assert.equal(viewOf({}).lookVisionWithChat, false);
+  assert.equal(viewOf({ look: { visionWithChat: true } }).lookVisionWithChat, true);
+  // 只动 visionWithChat，look 段别的键不许丢
+  const next = applyPatch({ look: { sendImage: true, keep: 1 } }, validatePetSettings({ lookVisionWithChat: true }));
+  assert.deepEqual(next.look, { sendImage: true, keep: 1, visionWithChat: true });
+  assert.equal(viewOf(next).lookVisionWithChat, true);
+});
+
+test('设置页：看图页签里有「看图直接用对话模型」的勾选，且不再写「接入 DSH 时」', () => {
+  const visionAt = petSettingsPage.indexOf('data-mpane="vision"');
+  const voiceAt = petSettingsPage.indexOf('data-mpane="voice"');
+  const boxAt = petSettingsPage.indexOf('id="lookVisionWithChat"');
+  assert.ok(visionAt > 0 && voiceAt > visionAt, '找看图面板');
+  assert.ok(boxAt > visionAt && boxAt < voiceAt, '勾选要落在看图画板里');
+  assert.ok(!petSettingsPage.includes('接入 DSH 时：看一眼先按住'), '等语音是全模式同一套逻辑，措辞不能只写 DSH');
+});
+
+test('设置页：看图页签里有「真发图」的勾选', () => {
+  const visionAt = petSettingsPage.indexOf('data-mpane="vision"');
+  const voiceAt = petSettingsPage.indexOf('data-mpane="voice"');
+  const boxAt = petSettingsPage.indexOf('id="lookSendImage"');
+  assert.ok(visionAt > 0 && voiceAt > visionAt, '找看图面板');
+  assert.ok(boxAt > visionAt && boxAt < voiceAt, '勾选要落在看图画板里');
+});
+
+test('设置页：「检测一次」按钮走 /standalone-ai/test 的 mode:vision，不收图就锁住勾选', () => {
+  const visionAt = petSettingsPage.indexOf('data-mpane="vision"');
+  const voiceAt = petSettingsPage.indexOf('data-mpane="voice"');
+  const btnAt = petSettingsPage.indexOf('id="probeVision"');
+  assert.ok(btnAt > visionAt && btnAt < voiceAt, '按钮要落在看图画板里');
+  assert.ok(petSettingsScript.includes("mode: 'vision'"), '脚本要把 mode:vision 发出去');
+  assert.ok(petSettingsScript.includes('box.disabled = true'), '不收图时要锁住真发图勾选');
+});
+

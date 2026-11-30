@@ -4,10 +4,21 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { createModelGateway, statusOf } from './create-model-gateway.ts';
+import { createModelGateway, statusOf, ONE_PIXEL_PNG } from './create-model-gateway.ts';
 import { compatChat, chatCompletionsUrl, compatVision, mapHttpError, toDataUrl } from './adapters/openai-compat.ts';
 import type { ChatDelta, ModelConfig } from './model-gateway.ts';
+
+/** 一张真的能读出来的图（toCompatMessages 会 sniff 头部；用网关自带的 1×1 PNG）。 */
+const IMG = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'gw-img-'));
+  const file = join(dir, 'a.png');
+  writeFileSync(file, Buffer.from(ONE_PIXEL_PNG));
+  return file;
+})();
 
 const CFG = (over: Partial<ModelConfig> = {}): ModelConfig => ({
   chat: { enabled: true, backend: { kind: 'remote', baseUrl: 'https://x.test/v1', model: 'm', apiKey: 'k' } },
@@ -117,6 +128,24 @@ describe('gateway.chat（真的调出去了）', () => {
     const body = JSON.parse(String(fetchHolder.last?.init.body)) as { model: string; messages: unknown[] };
     assert.equal(body.model, 'm');
     assert.equal(body.messages.length, 1);
+  });
+
+  test('remote 后端：done 帧带供应商真实 usage，不拿字符数冒充', async () => {
+    const fetchHolder = fakeFetch([
+      {
+        status: 200,
+        body: JSON.stringify({
+          choices: [{ message: { content: '在的' } }],
+          usage: { prompt_tokens: 21, completion_tokens: 4, total_tokens: 25 },
+        }),
+      },
+    ]);
+    const gateway = createModelGateway({ readConfig: () => CFG(), session: null, fetchImpl: fetchHolder.impl });
+    const deltas = await collect(gateway.chat({ messages: [{ role: 'user', text: '在吗' }] }));
+    assert.deepEqual(deltas, [
+      { type: 'text', text: '在的' },
+      { type: 'done', usage: { input: 21, output: 4, total: 25 } },
+    ]);
   });
 
   test('local 后端走 endpoint 字段（不是 baseUrl）', async () => {
@@ -332,3 +361,96 @@ describe('compatVision 流式中断（11-16 体检）', () => {
     assert.equal(calls, 1, '已经吐过字就不该再整段请求一次');
   });
 });
+
+describe('带图失败分类（11-28：取消一次之后所有截图都退成纯文字）', () => {
+  test('带图被取消/超时，不算「不收图」：下一眼照样带图', async () => {
+    const bodies: Array<{ messages: Array<{ content: unknown }> }> = [];
+    let call = 0;
+    const impl = (async (_url: URL | string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      call += 1;
+      if (call === 1) throw new DOMException('The operation was aborted.', 'AbortError');
+      return new Response(JSON.stringify({ choices: [{ message: { content: '看到了' } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const gateway = createModelGateway({
+      readConfig: () =>
+        CFG({ chat: { enabled: true, backend: { kind: 'remote', baseUrl: 'https://cancel.test/v1', model: 'm1', apiKey: 'k' } } }),
+      session: null,
+      fetchImpl: impl,
+    });
+    const aborted = new AbortController();
+    aborted.abort();
+    const first = await collect(gateway.chat({ messages: [{ role: 'user', text: '看图', image: IMG }], signal: aborted.signal }));
+    assert.equal(first.at(-1)?.type, 'error');
+    const second = await collect(gateway.chat({ messages: [{ role: 'user', text: '再看', image: IMG }] }));
+    assert.equal(second.at(-1)?.type, 'done');
+    const parts = bodies[1]?.messages[0]?.content;
+    assert.ok(Array.isArray(parts) && parts.some((p: { type: string }) => p.type === 'image_url'), '第二眼仍要带图');
+  });
+
+  test('明确「不收图」（400 带 image）才记住：这次退纯文字，下一次不再带图', async () => {
+    const bodies: Array<{ messages: Array<{ content: unknown }> }> = [];
+    const impl = (async (_url: URL | string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      if (bodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'image input is not supported' } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '好' } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const gateway = createModelGateway({
+      readConfig: () =>
+        CFG({ chat: { enabled: true, backend: { kind: 'remote', baseUrl: 'https://noimg.test/v1', model: 'm2', apiKey: 'k' } } }),
+      session: null,
+      fetchImpl: impl,
+    });
+    const first = await collect(gateway.chat({ messages: [{ role: 'user', text: '看图', image: IMG }] }));
+    assert.equal(first.at(-1)?.type, 'done');
+    assert.ok(Array.isArray(bodies[0]?.messages[0]?.content), '第一次带图');
+    const second = await collect(gateway.chat({ messages: [{ role: 'user', text: '再看', image: IMG }] }));
+    assert.equal(second.at(-1)?.type, 'done');
+    assert.equal(typeof bodies[1]?.messages[0]?.content, 'string', '记住之后第二次只发文字');
+  });
+
+  test('空回复也退纯文字重试，但不记住：第三眼仍然带图', async () => {
+    const bodies: Array<{ messages: Array<{ content: unknown }> }> = [];
+    const impl = (async (_url: URL | string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      const content = bodies.length === 1 ? '   ' : '纯文字也行';
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const gateway = createModelGateway({
+      readConfig: () =>
+        CFG({ chat: { enabled: true, backend: { kind: 'remote', baseUrl: 'https://empty.test/v1', model: 'm3', apiKey: 'k' } } }),
+      session: null,
+      fetchImpl: impl,
+    });
+    const first = await collect(gateway.chat({ messages: [{ role: 'user', text: '看图', image: IMG }] }));
+    assert.equal(first.at(-1)?.type, 'done');
+    assert.equal(bodies.length, 2, '空回复之后按纯文字重试一次');
+    await collect(gateway.chat({ messages: [{ role: 'user', text: '再看', image: IMG }] }));
+    const parts = bodies[2]?.messages[0]?.content;
+    assert.ok(Array.isArray(parts) && parts.some((p: { type: string }) => p.type === 'image_url'), '空回复不能把带图永久关掉');
+  });
+
+  test('鉴权失败不重试也不记住：下一次仍然带图', async () => {
+    const bodies: Array<{ messages: Array<{ content: unknown }> }> = [];
+    const impl = (async (_url: URL | string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      if (bodies.length === 1) return new Response('bad key', { status: 401 });
+      return new Response(JSON.stringify({ choices: [{ message: { content: '好' } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const gateway = createModelGateway({
+      readConfig: () =>
+        CFG({ chat: { enabled: true, backend: { kind: 'remote', baseUrl: 'https://down.test/v1', model: 'm4', apiKey: 'k' } } }),
+      session: null,
+      fetchImpl: impl,
+    });
+    const first = await collect(gateway.chat({ messages: [{ role: 'user', text: '看图', image: IMG }] }));
+    assert.equal(first.at(-1)?.type, 'error');
+    assert.equal(bodies.length, 1, '401 不该再重试一次纯文字');
+    await collect(gateway.chat({ messages: [{ role: 'user', text: '再看', image: IMG }] }));
+    const parts = bodies[1]?.messages[0]?.content;
+    assert.ok(Array.isArray(parts) && parts.some((p: { type: string }) => p.type === 'image_url'));
+  });
+});
+

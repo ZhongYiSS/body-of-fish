@@ -10,6 +10,13 @@ export interface StandaloneSettingsService {
     model?: string;
     apiKey?: string;
   }): Promise<{ ok: boolean; message: string; reply?: string }>;
+  /** 「检测一次」：真发一张小图看模型收不收图（独立模式没有模型元数据可问） */
+  probeVision?(input: {
+    protocol?: string;
+    baseUrl?: string;
+    model?: string;
+    apiKey?: string;
+  }): Promise<{ ok: boolean; supportsImages: boolean | null; message: string }>;
 }
 
 const endpoint = z

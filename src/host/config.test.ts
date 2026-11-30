@@ -1246,4 +1246,49 @@ describe('readAllConfig —— 耳朵常驻 ear.resident（0.6 第 1 步白名�
     const merged = readAllConfig(withBase({}, { ear: { resident: 'yes' } }));
     assert.equal(merged.main.ear, undefined, '非法值不能带出 ear 段');
   });
+
+  test('麦克风名也过白名单（漏了它，听.py 永远只拿系统默认）', () => {
+    const merged = readAllConfig(withBase({}, { ear: { resident: true, inputDevice: '麦克风 (K3)' } }));
+    assert.equal((merged.main.ear as Record<string, unknown> | undefined)?.inputDevice, '麦克风 (K3)');
+  });
+});
+
+describe('readAllConfig —— 卡片注入 context.cardInject（11-29 漏白名单）', () => {
+  test('用户层 cardInject 与 rollChars 一起带出', () => {
+    const merged = readAllConfig(withBase({}, { context: { rollChars: 9000, cardInject: 8 } }));
+    assert.deepEqual(merged.main.context, { rollChars: 9000, cardInject: 8 });
+  });
+
+  test('只写 cardInject 也能成段', () => {
+    const merged = readAllConfig(withBase({}, { context: { cardInject: 12 } }));
+    assert.deepEqual(merged.main.context, { cardInject: 12 });
+  });
+
+  test('越界/非数字丢掉，合法的 rollChars 仍保留', () => {
+    const merged = readAllConfig(withBase({}, { context: { rollChars: 9000, cardInject: 21 } }));
+    assert.deepEqual(merged.main.context, { rollChars: 9000 });
+
+    const bad = readAllConfig(withBase({}, { context: { cardInject: '8' } }));
+    assert.equal(bad.main.context, undefined);
+  });
+});
+
+describe('readAllConfig —— 听写 asr（11-29 实际坏过：页面写了、/services/asr 是空的）', () => {
+  test('用户层 asr 原样带出', () => {
+    const asr = {
+      mode: 'local',
+      localRoot: 'D:/AI/GPT-SoVITS/models',
+      localModel: 'D:/AI/GPT-SoVITS/models/whisper-medium',
+      baseUrl: 'http://127.0.0.1:3101/v1',
+      model: 'whisper-test',
+      apiKey: 'test-key',
+    };
+    const merged = readAllConfig(withBase({}, { asr }));
+    assert.deepEqual(merged.main.asr, asr);
+  });
+
+  test('非法 mode / 非字符串值丢掉，不凭空造段', () => {
+    const merged = readAllConfig(withBase({}, { asr: { mode: 'fast', localRoot: 42 } }));
+    assert.equal(merged.main.asr, undefined);
+  });
 });

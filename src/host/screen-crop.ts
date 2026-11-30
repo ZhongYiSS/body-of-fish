@@ -46,6 +46,33 @@ export function normalizeRect(rect: Rect, screen: Rect, pad = CROP_PAD): Rect | 
   return { x: left, y: top, w: cw, h: ch };
 }
 
+export interface CropTarget {
+  readonly rect: Rect;
+  readonly screenW: number;
+  readonly screenH: number;
+}
+
+/**
+ * 给 ffmpeg 的 crop 滤镜（用在 `captureJpeg` 的 filter 参数里）。
+ *
+ * 为什么用 iw/ih 表达式而不是先算像素：captureJpeg 的高度是 `-2`（保持比例取偶数），
+ * 调用方拿不到真实高度；用比例表达就不用猜。矩形仍然先过 normalizeRect，
+ * 不可信时返回 null（调用方退回整屏），和内存裁剪同一套底线。
+ */
+export function cropFilter(target: CropTarget | null): string | null {
+  if (target === null) return null;
+  const { screenW, screenH } = target;
+  if (!(screenW > 0) || !(screenH > 0)) return null;
+  const box = normalizeRect(target.rect, { x: 0, y: 0, w: screenW, h: screenH });
+  if (box === null) return null;
+  const frac = (value: number): string => Number(value.toFixed(6)).toString();
+  const x = `trunc(iw*${frac(box.x / screenW)}/2)*2`;
+  const y = `trunc(ih*${frac(box.y / screenH)}/2)*2`;
+  const w = `min(trunc(iw*${frac(box.w / screenW)}/2)*2,iw-(${x}))`;
+  const h = `min(trunc(ih*${frac(box.h / screenH)}/2)*2,ih-(${y}))`;
+  return `crop=w='${w}':h='${h}':x='${x}':y='${y}'`;
+}
+
 export interface CroppedFrame {
   readonly data: Buffer;
   readonly w: number;

@@ -15,6 +15,8 @@ import { boxDownsample,
   CAPTURE_H,
   CAPTURE_W,
   gridRgb,
+  idleStopReason,
+  markDue,
   parseWatchNote,
   rgbToHsv,
   scorePair,
@@ -240,4 +242,45 @@ test('裁剪之后缩图不能错位（花屏回归）', () => {
     const i = (y * 350 + x) * 3;
     assert.deepEqual([out2[i], out2[i + 1], out2[i + 2]], [0, 0, 255], `非等比 (${x},${y}) 应该是蓝`);
   }
+});
+describe('idleStopReason：太久没动静才自己停（陪伴「一开就停」的回归）', () => {
+  const START = 1_000_000;
+  const IDLE = 15 * 60;
+
+  test('刚开跑、没有交付账：不判停（以前的 bug 就是这里读到上一趟的旧时刻）', () => {
+    assert.equal(idleStopReason(null, START, START + 5_000, IDLE), null);
+  });
+
+  test('没有交付账、跑满 15 分钟：判 never', () => {
+    assert.equal(idleStopReason(null, START, START + IDLE * 1000 + 1, IDLE), 'never');
+  });
+
+  test('有交付账、刚交付过：不判停', () => {
+    assert.equal(idleStopReason(START, START - 3_600_000, START + 1_000, IDLE), null);
+  });
+
+  test('有交付账、超过 15 分钟没交付：判 idle', () => {
+    assert.equal(idleStopReason(START, START - 60_000, START + IDLE * 1000 + 1, IDLE), 'idle');
+  });
+
+  test('边界：刚好等于 idleStopSec 不算超时（用 >，不是 >=）', () => {
+    assert.equal(idleStopReason(null, START, START + IDLE * 1000, IDLE), null);
+  });
+});
+describe('markDue：累计够了也要等档位的最短间隔（陪伴刷屏的回归）', () => {
+  test('没攒够：不出', () => {
+    assert.equal(markDue(100, 462, 40, -99, 30), false);
+  });
+
+  test('攒够了、间隔也过了：出', () => {
+    assert.equal(markDue(500, 462, 60, 20, 30), true);
+  });
+
+  test('攒够了但刚出过（轻档 30 秒内）：不出 —— 以前这里会每 4 秒出一张', () => {
+    assert.equal(markDue(5000, 462, 45, 40, 30), false);
+  });
+
+  test('正好等于间隔：出（用 >=，间隔是下限）', () => {
+    assert.equal(markDue(500, 462, 50, 20, 30), true);
+  });
 });

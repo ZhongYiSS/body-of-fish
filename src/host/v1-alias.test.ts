@@ -8,12 +8,18 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const host = readFileSync(join(here, 'index.ts'), 'utf8');
+// 第 25 步：分发（v1 别名映射 / noteSense）搬去 routes/dispatch.ts，两边合起来看
+const host =
+  readFileSync(join(here, 'index.ts'), 'utf8') +
+  readFileSync(join(here, 'routes', 'dispatch.ts'), 'utf8') +
+  readFileSync(join(here, 'routes', 'http.ts'), 'utf8');
 const security = readFileSync(join(here, '..', 'standalone', 'request-security.ts'), 'utf8');
 
 describe('/v1 对外门面', () => {
   it('同一份 handler 挂在内部与 /v1 两条前缀上', () => {
-    assert.match(host, /const petRouteHandler = async \(req: IncomingMessage, res: ServerResponse\)/u);
+    // 第 32 步：HTTP 落地层搬去 routes/http.ts，工厂返回同一个 handler 形状
+    assert.match(host, /export function createPetRouteHandler\(deps: HttpRouteDeps\): PetRouteHandler/u);
+    assert.match(host, /const petRouteHandler = createPetRouteHandler\(\{/u);
     assert.match(host, /path: ROUTE_PREFIX, handler: petRouteHandler/u);
     assert.match(host, /path: '\/v1', handler: petRouteHandler/u);
   });

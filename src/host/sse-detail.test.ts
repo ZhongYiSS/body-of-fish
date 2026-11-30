@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-const code = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8').split('\r\n').join('\n');
+// 2026-11-26：SSE 落地随 HTTP 层搬去 routes/http.ts（模块化第 32 步），断言跟着搬家。
+const code = readFileSync(join(import.meta.dirname, 'routes', 'http.ts'), 'utf8').split('\r\n').join('\n');
 
 function sseBlock(): string {
   const start = code.indexOf("if (ssePath === '/v1/events'");

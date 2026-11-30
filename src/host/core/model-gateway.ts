@@ -68,6 +68,8 @@ export interface CapabilityConfig {
 
 export type ModelConfig = Record<ModelCapability, CapabilityConfig>;
 
+import type { TokenUsage } from './token-usage';
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   text: string;
@@ -82,7 +84,8 @@ export interface ChatRequest {
 
 export type ChatDelta =
   | { type: 'text'; text: string }
-  | { type: 'done' }
+  /** done 带上供应商真实 usage；没有（比如会话后端）就不带，别用字符数补。 */
+  | { type: 'done'; usage?: TokenUsage }
   | { type: 'error'; error: ModelError };
 
 export type ModelErrorCode =

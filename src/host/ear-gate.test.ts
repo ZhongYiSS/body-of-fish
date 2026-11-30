@@ -13,8 +13,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const host = read('./index.ts');
+// 第 17 步：/ear 与 /lyric 搬去 routes/live.ts，两侧一起读
+const host = read('./index.ts') + read('./routes/live.ts');
 const watch = read('./watch-mode.ts');
+// 【11-26 模块化第 51 步】说话仲裁中心搬去 say/center.ts：两道「让路」闸跟着它
+const center = read('./say/center.ts');
 const ear = readFileSync(fileURLToPath(new URL('../../runtime/electron-helper/ear.js', import.meta.url)), 'utf8');
 
 /** 只留代码行（注释里也会提到这些词，不能算实现） */
@@ -28,6 +31,11 @@ const codeOnly = (source: string): string =>
     .join('\n');
 
 const hostCode = codeOnly(host);
+const bubbleCode = codeOnly(read('./say/bubble.ts'));
+/** 11-26 第六步：对话那一轮的时序搬去了 mind/chat.ts，断言跟着搬 */
+const chatCode = codeOnly(read('./mind/chat.ts'));
+/** 11-26 第 9 步：投喂 / 气泡 / 锁搬去 routes/say.ts，第三方气泡那道「在听或嘴忙」的闸跟着搬 */
+const sayCode = codeOnly(read('./routes/say.ts'));
 const watchCode = codeOnly(watch);
 const earCode = codeOnly(ear);
 
@@ -61,7 +69,9 @@ describe('在听 / 在想：三个状态都要落到提示层', () => {
   test('POST /ear 把 phase 收下来', () => {
     assert.match(hostCode, /if \(rest === 'ear'\) \{/);
     assert.match(hostCode, /setEarPhase\(phase\);/);
-    assert.match(hostCode, /\{ ok: true, phase: earPhaseNow\(\) \}/);
+    // 第 17 步起这两句在 routes/live.ts 里，走的是 deps
+    assert.match(hostCode, /deps\.setEarPhase\(phase\);/);
+    assert.match(hostCode, /\{ ok: true, phase: deps\.earPhaseNow\(\) \}/);
   });
 
   test('壳把 rec-start / text / reply / error 翻成 listen / think / idle', () => {
@@ -114,29 +124,30 @@ describe('在听 / 在想：别的声音和气泡让路', () => {
   test('生成期间挂【在想】，开口那一刻撤', () => {
     // 11-16 晚第二轮自查：以前 chatWithPet 自己 push 一行【在想】、setEarPhase 又推一行 → 屏幕上两行一样的。
     // 现在只由 ear 状态那一条通道出提示。
-    assert.match(hostCode, /setEarPhase\('think'\);/);
+    assert.match(chatCode, /deps\.setEarPhase\('think'\);/);
     assert.ok(!hostCode.includes("pushHint('think', '【在想】', 'task', 180_000)"), '旧的 180 秒提示不该还在');
     assert.match(
-      hostCode,
-      /dropHint\('think'\);[\s\S]{0,200}setEarPhase\('idle'\);/,
-      '开口那一刻要同时撤【在想】和【在听】',
+      chatCode,
+      /deps\.setEarPhase\('idle'\);[\s\S]{0,200}deps\.say\(/,
+      '开口那一刻要撤【在听】',
     );
+    assert.match(chatCode, /deps\.dropThink\(\);/, '同时撤【在想】');
   });
 
   test('centerSay / centerPlayClip 对非 urgent 让路', () => {
     // 11-16 晚：闸口现在是三处 —— centerSay、centerPlayClip，以及给外面推来的 /say-loud
     // （桥那边一律 urgent，不挡就是「在听时别人插嘴」）。（writeSayBubble 是静默 return，不带 message。）
     assert.equal(
-      hostCode.split("message: 'ear-busy'").length - 1,
+      center.split("message: 'ear-busy'").length - 1,
       2,
       'centerSay 与 centerPlayClip 各一道闸（这两条是 Promise 返回值，用 message）',
     );
     assert.ok(
-      hostCode.split("reason: 'ear-busy'").length - 1 >= 1,
+      sayCode.split("reason: 'ear-busy'").length - 1 >= 1,
       '/broadcast（外部推来的气泡）在「正在录」时用 reason 回 ear-busy',
     );
-    assert.match(hostCode, /if \(earMuted\(\) && \(req\.priority \?\? 'normal'\) !== 'urgent'\)/);
-    assert.match(hostCode, /if \(earMuted\(\) && \(req\.priority \?\? 'urgent'\) !== 'urgent'\)/);
+    assert.match(center, /if \(deps\.earMuted\(\) && \(req\.priority \?\? 'normal'\) !== 'urgent'\)/);
+    assert.match(center, /if \(deps\.earMuted\(\) && \(req\.priority \?\? 'urgent'\) !== 'urgent'\)/);
   });
 
   test('进入在听 / 在想时收掉头顶气泡（别跟提示层重复）', () => {
@@ -144,19 +155,19 @@ describe('在听 / 在想：别的声音和气泡让路', () => {
     const start = hostCode.indexOf('const setEarPhase = (phase: EarPhase): void => {');
     assert.ok(start >= 0, '没找到 setEarPhase');
     const body = hostCode.slice(start, start + 900);
-    assert.match(body, /if \(phase !== 'idle'\) \{/);
-    assert.match(body, /state\.writePet\('main', 'say', \{ clear: true \}\);/);
+    assert.match(body, /if \(phase !== 'idle'\) sayBubble\.clearMain\(\);/);
+    assert.match(bubbleCode, /deps\.clearSay\('main', 'host\.ear-clear'\);/);
   });
 
   test('回话之前必须先撤状态（否则自己的闸把回话挡住 = 死锁）', () => {
     // 哥哥 m24151：一直【在想】、话说不出来。根因就是 chatWithPet 的回复走 normal，
     // 被 earMuted() 挡成 ear-busy → show() 不执行 → idle 永远不到。
     // 11-17 第 2 批：回话优先级改由事件等级换算（`priorityFor(heard.level)`），断言跟着改
-    const at = hostCode.indexOf("void sayWithVoice(petId, generated.text, generated.image, priorityFor(heard.level))");
+    const at = chatCode.indexOf('deps.say(petId, reply, generated.image, heard.level);');
     assert.ok(at > 0, '没找到对话回话的 sayWithVoice');
-    const before = hostCode.slice(Math.max(0, at - 600), at);
-    assert.match(before, /setEarPhase\('idle'\);/, '回话前没撤 ear 状态');
-    assert.match(before, /dropHint\('think'\);/);
+    const before = chatCode.slice(Math.max(0, at - 600), at);
+    assert.match(before, /deps\.setEarPhase\('idle'\);/, '回话前没撤 ear 状态');
+    assert.match(before, /deps\.dropThink\(\);/);
   });
 
   test('手按「看一眼」也要先撤状态', () => {
@@ -170,9 +181,9 @@ describe('在听 / 在想：别的声音和气泡让路', () => {
     // 11-16 晚第三轮（m24524）：气泡闸只挡「正在录」——「在想」阶段她自己的回话要走这条路，
     // 挡了就是有字无声。earQuiet 已删除，第三方气泡改走 /broadcast 的 listen 判断。
     // 11-16 晚 m24332：她自己的「让我想想…」占位要能写出去（那时正是 think），所以留了 force 例外。
-    assert.match(hostCode, /if \(earPhaseNow\(\) === 'listen'\) return;/, 'writeSayBubble 只在录音时让位');
+    assert.match(bubbleCode, /if \(deps\.earPhaseNow\(\) === 'listen'\) \{/, 'writeSayBubble 只在录音时让位');
     // 11-18：/broadcast 的闸扩成「在听 或 嘴忙」（文档 9.10），回包里多一个 skipped
-    assert.match(hostCode, /\{ ok: false, reason: 'ear-busy', skipped: true \}/);
+    assert.match(sayCode, /\{ ok: false, reason: 'ear-busy', skipped: true \}/);
     assert.ok(!hostCode.includes('earQuiet'), 'earQuiet 应该已经删干净');
   });
 

@@ -9,6 +9,7 @@
  *   - 写文件走 `writePrivateJson`（临时文件 + rename、目录允许 junction、文件不许是链接）；
  *   - 数值/枚举一律按 `src/host/config.ts` 的读取侧口径校验，避免"存得进去、读不出来"。
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 import { z } from 'zod';
@@ -98,6 +99,24 @@ const patchSchema = z
     // 【11-20 体检 ⑦】耳朵常驻（顶层 ear.resident）：开着时 whisper 只加载一次，每句 6 秒 → 3 秒，
     // 代价是常驻约 1.5G 内存（闲着 10 分钟自己收）。默认关。
     earResident: z.boolean().optional(),
+    // 【汐儿 · 11-29】听页的麦克风：存设备名（不存序号，换 USB 口后序号会变）；空 = 系统默认。
+    earInputDevice: z.string().trim().max(256).optional(),
+    // 【汐儿 · 11-29】听写模型（顶层 asr）：本地 = faster-whisper 的模型目录，联网 = OpenAI 兼容
+    // /audio/transcriptions。地址与模型名都由用户填，不预置任何服务商/模型名；key 可空。
+    asrMode: z.enum(['local', 'remote']).optional(),
+    asrLocalRoot: z.string().trim().max(1024).optional(),
+    asrLocalModel: z.string().trim().max(1024).optional(),
+    asrBaseUrl: urlField(2048).optional(),
+    asrModel: z.string().trim().max(200).optional(),
+    asrApiKey: z.string().trim().max(8192).optional(),
+    /** 显式清掉听写用的 key（空串本身按「不修改」处理） */
+    clearAsrApiKey: z.boolean().optional(),
+    // 【汐儿 · 11-25 m00937】接入 DSH 时「看一眼」要不要按住等一句话一起发（顶层 look.holdForSpeech，默认开）
+    lookHoldForSpeech: z.boolean().optional(),
+    // 【11-25 任务 5】「真发图」：一眼看的截图本身也交给模型（顶层 look.sendImage，默认关）
+    lookSendImage: z.boolean().optional(),
+    // 【11-26 任务 5 合并】看图直接用对话模型（不单独跑识图），顶层 look.visionWithChat，默认关
+    lookVisionWithChat: z.boolean().optional(),
     // 碎碎念间隔（分钟）：写顶层 eventsRefreshSec.whisper（秒）。右键菜单与这一页改的是
     // **同一个值**——之前独立版还有一份 AI 设置里的 whisperIntervalSec，两处各说各话，
     // 改了菜单不生效（哥哥 11-01 第 4 条「有重复项」的根子就在这），现在统一到这里。
@@ -185,6 +204,8 @@ const patchSchema = z
     watchDetailPrompt: z.string().max(4000).optional(),
     // 【汐儿 · 11-11 m19834】B站登录信息：看视频抓字幕用，只有这一处能填。
     subtitleSessData: z.string().trim().max(4096).optional(),
+    // 勾上 = 清掉已保存的 SESSDATA（空串不再等于"清掉"，否则页面上留空就会误删）
+    clearSubtitleSessData: z.boolean().optional(),
     watchCutAbs: z.number().min(1).max(255).optional(),
     watchCutSpike: z.number().min(1).max(20).optional(),
     watchCutGapSec: z.number().min(0).max(60).optional(),
@@ -202,6 +223,8 @@ const patchSchema = z
     watchDenseMinGapSec: z.number().min(1).max(3600).optional(),
     watchDenseIntegralSec: z.number().min(0.2).max(3600).optional(),
     watchDenseFloorSec: z.number().min(5).max(36_000).optional(),
+    /** 【11-25 体检】页面读到的那份配置的版本戳：和磁盘对不上就拒存（两个窗口各改各的会互相覆盖） */
+    baseRevision: z.string().max(64).optional(),
   })
   .strict();
 
@@ -219,6 +242,10 @@ export interface PetSettingsService {
   readModelSection(): Record<string, unknown>;
   /** 整段写回 `model`（切方案用）；走同一套私有写盘 + 通知重开桌面小窗。 */
   applyModelSection(model: Record<string, unknown>): void;
+  /** 配置里的 `asr` 段原文（含 key），仅供「模型方案」快照和试听用；页面不直接读。 */
+  readAsrSection(): Record<string, unknown>;
+  /** 整段写回 `asr`（切方案用），走同一套私有写盘。 */
+  applyAsrSection(asr: Record<string, unknown>): void;
 }
 
 const MESSAGE =
@@ -353,6 +380,32 @@ export function viewOf(config: unknown): Record<string, unknown> {
     // 开关口径：桌面上现在有没有这只鱼（web/both 的网页端不受影响）
     desktopVisible: display === 'desktop' || display === 'both',
     earResident: asBool(asDict(root.ear)?.resident, false),
+    earInputDevice: ((): string => {
+      const value = asDict(root.ear)?.inputDevice;
+      return typeof value === 'string' ? value : '';
+    })(),
+    // 听写：本地 / 联网二选一，默认本地（没有 asr 段也按本地）。地址、模型名不预置。
+    asrMode: asDict(root.asr)?.mode === 'remote' ? 'remote' : 'local',
+    asrLocalRoot: ((): string => {
+      const value = asDict(root.asr)?.localRoot;
+      return typeof value === 'string' ? value : '';
+    })(),
+    asrLocalModel: ((): string => {
+      const value = asDict(root.asr)?.localModel;
+      return typeof value === 'string' ? value : '';
+    })(),
+    asrBaseUrl: ((): string => {
+      const value = asDict(root.asr)?.baseUrl;
+      return typeof value === 'string' ? value : '';
+    })(),
+    asrModel: ((): string => {
+      const value = asDict(root.asr)?.model;
+      return typeof value === 'string' ? value : '';
+    })(),
+    hasAsrApiKey: ((): boolean => {
+      const key = asDict(root.asr)?.apiKey;
+      return typeof key === 'string' && key.trim() !== '';
+    })(),
     // 联网查的来源（【汐儿 · 11-22 m35769】哥哥要「可切换、重启也保持」）
     searchProvider: asDict(root.search)?.provider === 'deepseek' ? 'deepseek' : 'free',
     searchBaseUrl: ((): string => {
@@ -381,6 +434,12 @@ export function viewOf(config: unknown): Record<string, unknown> {
     ceilingBounce: asBool(physics?.ceilingBounce, FALLBACK.ceilingBounce),
     throwPower: asNumber(physics?.throwPower, FALLBACK.throwPower, 0.05, 5),
     whisperEnabled: asBool(pet?.whisperEnabled, FALLBACK.whisperEnabled),
+    // 「看一眼按住等话」默认开（配置里没写就是开）
+    lookHoldForSpeech: asBool(asDict(root.look)?.holdForSpeech, true),
+    // 「真发图」默认关（配置里没写就是关）
+    lookSendImage: asBool(asDict(root.look)?.sendImage, false),
+    // 「看图直接用对话模型」默认关（配置里没写就是关）
+    lookVisionWithChat: asBool(asDict(root.look)?.visionWithChat, false),
     // 间隔只认配置里的 eventsRefreshSec.whisper（秒）→ 换成分钟显示（页面用分钟更直观）
     whisperIntervalMin: Math.max(
       1,
@@ -426,7 +485,21 @@ export function viewOf(config: unknown): Record<string, unknown> {
       const out: Record<string, VoicePreset> = {};
       for (const key of VOICE_PICKS) {
         const saved = asDict(stored?.[key]) as VoicePreset | undefined;
-        out[key] = key === pick ? { ...(saved ?? {}), ...current } : (saved ?? {});
+        // 必须复制一份再删密钥：直接存 saved 的引用，下面 delete 会把配置里的密钥一起删掉
+        out[key] = key === pick ? { ...(saved ?? {}), ...current } : { ...(saved ?? {}) };
+      }
+      // 密钥一律不回显（与 hasVisionKey / hasVoiceKey 同口径）：只报有没有，页面靠 voicePresetKeys 显示状态
+      for (const key of VOICE_PICKS) delete (out[key] as { apiKey?: string }).apiKey;
+      return out;
+    })(),
+    voicePresetKeys: (() => {
+      const stored = asDict(asDict(root.voice)?.presets);
+      const current = voicePresetOf(modelSection.tts);
+      const pick = pickOf(root, modelSection.tts);
+      const out: Record<string, boolean> = {};
+      for (const key of VOICE_PICKS) {
+        const merged = key === pick ? { ...(asDict(stored?.[key]) ?? {}), ...current } : (asDict(stored?.[key]) ?? {});
+        out[key] = typeof merged.apiKey === 'string' && merged.apiKey !== '';
       }
       return out;
     })(),
@@ -454,10 +527,11 @@ export function viewOf(config: unknown): Record<string, unknown> {
     watchWindowHwnd: asInt(watchSectionRaw.windowHwnd, 0, 0, 99_999_999),
     // 识图与说话合成一次（默认开，11-16 m21452）：放在 model 段顶层，不属于任何一项能力
     // B站 SESSDATA：回显（本地配置，不往外发），没填就是空串
-    subtitleSessData: (() => {
-      const section = asDict(root.subtitle);
-      const value = section?.sessData;
-      return typeof value === 'string' ? value : '';
+    // B站 SESSDATA 也不回显（是登录凭证）：只报有没有，填新值才覆盖，留空不动
+    subtitleSessData: '',
+    hasSubtitleSessData: (() => {
+      const value = asDict(root.subtitle)?.sessData;
+      return typeof value === 'string' && value !== '';
     })(),
     watchPromptDefault: DEFAULT_WATCH_PROMPT,
     watchDetailPromptDefault: DEFAULT_DETAIL_PROMPT,
@@ -531,10 +605,53 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     pet.display = patch.desktopVisible ? (current === 'web' || current === 'both' ? 'both' : 'desktop') : current === 'both' ? 'web' : 'none';
   }
   if (patch.whisperEnabled !== undefined) pet.whisperEnabled = patch.whisperEnabled;
-  if (patch.earResident !== undefined) {
+  if (patch.lookSendImage !== undefined) {
+    next.look = { ...(asDict(next.look) ?? {}), sendImage: patch.lookSendImage };
+  }
+  if (patch.lookHoldForSpeech !== undefined) {
+    next.look = { ...(asDict(next.look) ?? {}), holdForSpeech: patch.lookHoldForSpeech };
+  }
+  if (patch.lookVisionWithChat !== undefined) {
+    next.look = { ...(asDict(next.look) ?? {}), visionWithChat: patch.lookVisionWithChat };
+  }
+  if (patch.earResident !== undefined || patch.earInputDevice !== undefined) {
     const ear: Dict = { ...(asDict(next.ear) ?? {}) };
-    ear.resident = patch.earResident;
+    if (patch.earResident !== undefined) ear.resident = patch.earResident;
+    if (patch.earInputDevice !== undefined) {
+      const device = patch.earInputDevice.trim();
+      if (device !== '') ear.inputDevice = device;
+      else delete ear.inputDevice;
+    }
     next.ear = ear;
+  }
+  // 听写（顶层 asr）：本地目录/模型、联网地址/模型、key 各自独立；空串 = 清掉这一项，
+  // key 空串 = 不改，要清必须勾 clearAsrApiKey（与看图/声音的密钥同口径）。
+  if (
+    patch.asrMode !== undefined ||
+    patch.asrLocalRoot !== undefined ||
+    patch.asrLocalModel !== undefined ||
+    patch.asrBaseUrl !== undefined ||
+    patch.asrModel !== undefined ||
+    patch.asrApiKey !== undefined ||
+    patch.clearAsrApiKey !== undefined
+  ) {
+    const asr: Dict = { ...(asDict(next.asr) ?? {}) };
+    if (patch.asrMode !== undefined) asr.mode = patch.asrMode;
+    const texts: Array<[string, string | undefined]> = [
+      ['localRoot', patch.asrLocalRoot],
+      ['localModel', patch.asrLocalModel],
+      ['baseUrl', patch.asrBaseUrl],
+      ['model', patch.asrModel],
+    ];
+    for (const [key, raw] of texts) {
+      if (raw === undefined) continue;
+      const value = raw.trim();
+      if (value !== '') asr[key] = value;
+      else delete asr[key];
+    }
+    if (patch.clearAsrApiKey === true) delete asr.apiKey;
+    else if (patch.asrApiKey !== undefined && patch.asrApiKey !== '') asr.apiKey = patch.asrApiKey;
+    next.asr = asr;
   }
   // 联网查的来源（【汐儿 · 11-22 m35769】）：free / deepseek，可改地址、可填别的兼容接口与 key。
   // 空串 = 不改（与密钥同口径）；key 想清掉就把 clearSearchApiKey 打开。
@@ -549,7 +666,9 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     if (patch.searchProvider !== undefined) search.provider = patch.searchProvider;
     if (patch.searchBaseUrl !== undefined) {
       const url = patch.searchBaseUrl.trim();
+      // 页面写的是「留空 = https://api.deepseek.com」，所以空串要真的回默认，不是"不改"
       if (url !== '') search.baseUrl = url;
+      else delete search.baseUrl;
     }
     if (patch.searchModel !== undefined) {
       const name = patch.searchModel.trim();
@@ -769,7 +888,9 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   }
   // 游戏陪伴（哥哥 m18312）：只写显式传进来的字段，其余原样保留
   // 字幕登录信息：单独一段，不跟 watch 混（m19834）
-  if (patch.subtitleSessData !== undefined) {
+  if (patch.clearSubtitleSessData === true) {
+    next.subtitle = { ...(asDict(next.subtitle) ?? {}), sessData: '' };
+  } else if (patch.subtitleSessData !== undefined && patch.subtitleSessData.trim() !== '') {
     next.subtitle = { ...(asDict(next.subtitle) ?? {}), sessData: patch.subtitleSessData.trim() };
   }
   // 播放音量：单独一段 voice（与嗓子后端 model.tts 分开，m20700）
@@ -913,11 +1034,67 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   return next;
 }
 
+/** 剥除 JSONC 注释（行注释 // 与块注释）得到纯 JSON：与 host/config.ts 的 stripJsonc 同一份规则。
+ *  用户层可能是「同步 / 恢复默认」写进来的带注释 config.jsonc 原文，严格 JSON.parse 必抛错。 */
+function stripJsonc(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^\\:])\/\/.*$/gm, '$1')
+    .trim();
+}
+
+/**
+ * 用户层**存在但读不出来**（真语法错误）。
+ * 保存是「白名单重建」：读不出来时若按空对象重建，用户手写的 animations / memes /
+ * physics / 条目级人设会被整份抹掉（而且全程静默）。所以这里直接抛，让保存被拒。
+ */
+export class PetConfigUnreadableError extends Error {
+  readonly file: string;
+  readonly detail: string;
+
+  constructor(file: string, detail: string) {
+    super(`配置文件读不出来，为免丢设置已停止保存（${file}）：${detail}`);
+    this.name = 'PetConfigUnreadableError';
+    this.file = file;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 【11-25 体检】整表提交没有版本判据：两个设置页（或一个页面 + 手改文件）先后保存，
+ * 后保存的那次会把前一次的白名单字段整体覆盖回去，且全程不报错。
+ * 这里给配置原文算一个短版本戳，页面 GET 时拿到、保存时带回来，对不上就 409。
+ * 文件不存在 = ''（首次保存时页面也拿到 ''，两边一致）。
+ */
+function configRevision(file: string): string {
+  if (!existsSync(file)) return '';
+  try {
+    return createHash('sha1').update(readFileSync(file)).digest('hex').slice(0, 16);
+  } catch {
+    return '';
+  }
+}
+
+/** 保存时磁盘上的配置已经不是页面看到的那一份了（另一个窗口改过 / 手改过文件）。 */
+export class PetConfigConflictError extends Error {
+  readonly file: string;
+
+  constructor(file: string) {
+    super('设置已在别处改过（另一个设置页，或手改了配置文件）。为免覆盖那边的改动，请刷新页面再保存');
+    this.name = 'PetConfigConflictError';
+    this.file = file;
+  }
+}
+
 function readConfig(file: string): Dict {
   if (!existsSync(file)) return {};
   const text = readFileSync(file, 'utf8');
-  const parsed: unknown = JSON.parse(text);
-  return asDict(parsed) ?? {};
+  try {
+    const parsed: unknown = JSON.parse(stripJsonc(text));
+    return asDict(parsed) ?? {};
+  } catch (error) {
+    throw new PetConfigUnreadableError(file, error instanceof Error ? error.message : 'JSON 语法错误');
+  }
 }
 
 export function createPetSettingsService(file: string, onChange?: () => void): PetSettingsService {
@@ -931,14 +1108,19 @@ export function createPetSettingsService(file: string, onChange?: () => void): P
   };
   return {
     getSettings() {
-      return viewOf(read());
+      return { ...viewOf(read()), revision: configRevision(file) };
     },
     async saveSettings(input: unknown) {
       const patch = validatePetSettings(input);
-      const next = applyPatch(read(), patch);
+      // 页面带回来的版本戳对不上 = 这中间有人改过配置（双开设置页 / 手改文件），拒存而不是覆盖
+      if (patch.baseRevision !== undefined && patch.baseRevision !== configRevision(file)) {
+        throw new PetConfigConflictError(file);
+      }
+      // 保存必须用**严格读**：读不出来就抛，交给 server 回 409，绝不拿 {} 重建
+      const next = applyPatch(readConfig(file), patch);
       writePrivateJson(file, next);
       onChange?.();
-      return viewOf(next);
+      return { ...viewOf(next), revision: configRevision(file) };
     },
     readModelSection() {
       // 读不出来（文件坏了）就给空对象，别让"存方案"这一步把页面卡死
@@ -948,6 +1130,16 @@ export function createPetSettingsService(file: string, onChange?: () => void): P
     applyModelSection(model: Record<string, unknown>) {
       const next = read();
       next.model = { ...model };
+      writePrivateJson(file, next);
+      onChange?.();
+    },
+    readAsrSection() {
+      const asr = asDict(read().asr);
+      return asr ? { ...asr } : {};
+    },
+    applyAsrSection(asr: Record<string, unknown>) {
+      const next = read();
+      next.asr = { ...asr };
       writePrivateJson(file, next);
       onChange?.();
     },

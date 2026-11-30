@@ -26,11 +26,14 @@ const codeOf = (text: string): string =>
     .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/u.test(line))
     .join('\n');
 
-const indexCode = read('./index.ts');
+// 第 24 步：菜单状态行的兜底搬去 menu/actions.ts（两处兜底现在一方在宿主、一方在模块）
+const indexCode = read('./index.ts') + read('./menu/actions.ts');
 const companionCode = read('./companion.ts');
 const captureCode = read('./capture.ts');
 const sourceCode = read('./capture-source.ts');
 const menuCode = read('./pet-menu.ts');
+// 第 44 步：陪伴的档位状态搬去 companion/run.ts
+const runnerCode = read('./companion/run.ts');
 
 test('抓屏引擎：三处不再写死 GPT-SoVITS 那份 ffmpeg', () => {
   assert.equal(/GPT-SoVITS/u.test(codeOf(indexCode)), false, 'index.ts 里还有 GPT-SoVITS 的 ffmpeg 路径');
@@ -53,9 +56,15 @@ test('抓屏引擎：没有 ddagrab 时退回 gdigrab，而不是直接报错', 
 });
 
 test('一眼看标题：没启动过时用配置里的间隔兜底', () => {
-  assert.match(indexCode, /const configuredCompanionMs = \(\): number => \{/u);
+  // 第 44 步：档位状态搬去 companion/run.ts，「关着也读得到档位」就是那边的 configuredMs()
+  assert.match(runnerCode, /const configuredMs = \(\): number => \{/u);
+  assert.match(runnerCode, /return Number\.isFinite\(n\) && n > 0 \? n : DEFAULT_INTERVAL_MS;/u);
+  assert.match(indexCode, /const configuredCompanionMs = companionRunner\.configuredMs;/u);
+  // 宿主状态行那处（第 53 步起在菜单刷新模块的接线里）：跑着用实际档位，没跑用配置兜底
+  assert.match(indexCode, /companionRunner\.intervalMs\(\) > 0 \? companionRunner\.intervalMs\(\) : configuredCompanionMs\(\),/u);
+  // 菜单动作那边仍是同一个兜底（内核给值，这里只做 >0 判断）
   const hits = indexCode.split('companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),').length - 1;
-  assert.equal(hits, 2, `兜底应出现在菜单状态与状态行两处，实际 ${hits} 处`);
+  assert.equal(hits, 1, `菜单里那处兜底应还在，实际 ${hits} 处`);
 });
 
 test('副气泡文案：自定义时间说的是秒，不是分钟', () => {

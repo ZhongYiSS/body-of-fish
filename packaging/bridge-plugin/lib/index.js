@@ -22,6 +22,8 @@ export const name = 'pet-bridge'
 export const inject = ['agents', 'sessions', 'webServer']
 
 const API_PREFIX = '/api/pet-bridge'
+/** 一条消息最多带几张图（防止一次投一屏连拍把会话撑爆） */
+const MAX_SAY_IMAGES = 4
 const SOURCE_KIND = 'plugin:dsh-pet-bridge'
 const CONFIG_PATH = path.join(os.homedir(), '.dsh', 'pet-bridge.json')
 
@@ -39,6 +41,49 @@ globalThis[ACTIVE_INSTANCE] = INSTANCE
  * 配置里点名哪个会话都能投到 —— 前提是配置别是陈的（见下面的 refreshConfig）。
  */
 const isActiveInstance = () => globalThis[ACTIVE_INSTANCE] === INSTANCE
+
+/**
+ * 【汐儿 · 11-25】热刷新会「新实例先注册、旧实例后释放」：同一条 prefix 路由注册两次 →
+ * `webserver: duplicate prefix route "/api/pet-bridge"` → 新实例 apply 直接抛错死掉，
+ * 旧实例的守卫又判定「我不是最新」，于是整条桥 503 挂死（21:54 刷新实测）。
+ * 所以路由**一个进程只注册一次**，后来的实例只把处理函数换进这个槽位。
+ */
+const ROUTE_SLOT = Symbol.for('body-of-fish-bridge.route')
+
+function claimRoute(ctx, handler, onCleanup) {
+  // 每次 apply 一枚新令牌：连「同一个模块被 apply 两次」也能分清新旧
+  const token = Symbol('body-of-fish-bridge.route-owner')
+  let slot = globalThis[ROUTE_SLOT]
+  if (slot === undefined) {
+    const state = { handler, owner: token }
+    let unregister = () => {}
+    unregister = ctx.webServer.register({
+      kind: 'prefix',
+      path: API_PREFIX,
+      handler: (req, res) => {
+        const live = globalThis[ROUTE_SLOT]
+        if (live === undefined) return json(res, 503, { ok: false, error: '桥正在重启，等一秒再试' })
+        return live.state.handler(req, res)
+      },
+    })
+    slot = { state, unregister }
+    globalThis[ROUTE_SLOT] = slot
+  } else {
+    slot.state.handler = handler
+    slot.state.owner = token
+  }
+  const mine = slot
+  onCleanup(() => {
+    // 只有「最后一个接手的人」搬走时才真把路由摘掉；旧的实例退场不许拆新实例的台
+    if (globalThis[ROUTE_SLOT] !== mine || mine.state.owner !== token) return
+    globalThis[ROUTE_SLOT] = undefined
+    try {
+      mine.unregister()
+    } catch {
+      // 摘不掉就算了，进程退出时一起走
+    }
+  })
+}
 
 /** 桌宠运行时文件：优先新数据目录，其次 0.3.x 的老目录（升级用户还没迁移时也能连上） */
 function resolvePetRuntime() {
@@ -116,6 +161,19 @@ function messageText(message) {
     if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
   }
   return parts.join('\n')
+}
+
+/**
+ * 【11-25 任务 2】扩展名 → DSH 认的图片 MIME（ImageMediaType 只有这四种）。
+ * 不认识就返回 ''，调用方跳过这张图，别把整条消息拖死。
+ */
+function imageMediaType(file) {
+  const ext = path.extname(String(file ?? '')).toLowerCase()
+  if (ext === '.png') return 'image/png'
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.gif') return 'image/gif'
+  return ''
 }
 
 /** 消息里的图片附件。 */
@@ -279,6 +337,15 @@ export function apply(ctx) {
   const last = { inject: null, bubble: null, look: null, error: null }
 
   const agentsService = () => (typeof ctx.get === 'function' ? (ctx.get('agents') ?? ctx.agents) : ctx.agents)
+  /**
+   * 【11-25 任务 2】附件仓库：DSH 的 `attachments` 服务。
+   *
+   * 图片要进会话，就得先落进它的内容寻址仓库（`~/.dsh/attachments/v1`），拿到
+   * `sha256:<hex>` 的引用再拼 `{ type:'image', attachment: ref }` 块。
+   * 不走 `ctx.get` 的话也能手算 sha256 直接写文件，但归一化（长边 >8192 会缩）、
+   * 去重、大小上限这些规则全得抄一遍，抄错就是「图在会话里打不开」。
+   */
+  const attachmentsService = () => (typeof ctx.get === 'function' ? ctx.get('attachments') : undefined)
 
   const agentOf = (handle) => (handle && handle.agent ? handle.agent : handle)
   const sessionOf = (handle) => {
@@ -391,7 +458,40 @@ export function apply(ctx) {
 
   /** 造一条用户消息：优先用 DSH 自己的工厂，拿不到就按形状手写。 */
   let createUserMessage = null
-  async function makeUserMessage(text) {
+  /**
+   * 【11-25 任务 2】把桌宠给的本机图片存进附件仓库，变成可拼进消息的 image 块。
+   *
+   * 为什么图要跟话走一条消息：以前「看一眼」的识图描述单独投一句、他说话的转写再投一句，
+   * 会话里是两条互不相干的用户消息，模型接不到一起（哥哥 11-25 报的就是这个）。
+   * 这里返回 [] 不是错误：附件仓库没挂 / 图坏了，话照样要送到。
+   */
+  async function imageBlocks(files) {
+    const list = Array.isArray(files) ? files.slice(0, MAX_SAY_IMAGES) : []
+    if (list.length === 0) return []
+    const store = attachmentsService()
+    if (!store || typeof store.saveImage !== 'function') {
+      last.error = { at: new Date().toISOString(), where: 'image', message: '这个 DSH 没挂附件仓库，图片发不进去' }
+      return []
+    }
+    const out = []
+    for (const item of list) {
+      const file = typeof item === 'string' ? item.trim() : ''
+      if (file === '') continue
+      const mediaType = imageMediaType(file)
+      if (mediaType === '') continue
+      try {
+        const data = fs.readFileSync(file)
+        const ref = await store.saveImage({ data, mediaType, name: path.basename(file) })
+        out.push({ type: 'image', attachment: ref })
+      } catch (error) {
+        last.error = { at: new Date().toISOString(), where: 'image', message: String(error?.message ?? error) }
+      }
+    }
+    return out
+  }
+
+  async function makeUserMessage(text, blocks = []) {
+    const content = [{ type: 'text', text }, ...blocks]
     if (createUserMessage === null) {
       try {
         const mod = await import('@deepseek-ai/dsh-llm')
@@ -400,7 +500,7 @@ export function apply(ctx) {
         createUserMessage = false
       }
     }
-    const payload = { content: [{ type: 'text', text }], source: { kind: SOURCE_KIND } }
+    const payload = { content, source: { kind: SOURCE_KIND } }
     if (createUserMessage) {
       try {
         const made = createUserMessage(payload)
@@ -413,7 +513,7 @@ export function apply(ctx) {
   }
 
   /** 把一段文本投进会话。 */
-  async function injectText(text, sessionId) {
+  async function injectText(text, sessionId, imagePaths = []) {
     const body = String(text ?? '').trim()
     if (body === '') throw new Error('文本是空的')
     let handle = null
@@ -426,7 +526,8 @@ export function apply(ctx) {
     if (handle === null) throw new Error('没有可注入的会话')
     const agent = agentOf(handle)
     if (!agent || typeof agent.followup !== 'function') throw new Error('这个会话不能注入（没有 followup）')
-    const message = await makeUserMessage(body)
+    const images = await imageBlocks(imagePaths)
+    const message = await makeUserMessage(body, images)
     // 【汐儿 · 11-16 体检 S4】原来不 await 也不接 catch：followup 一抛（会话正好在收尾、队列满了），
     // 就是一个未处理的 Promise 拒绝，接口那边却已经回 200「注入成功」。
     // 这里接住、记进 last.error 给设置页看；不阻塞返回（注入本来就是异步排队的）。
@@ -434,8 +535,8 @@ export function apply(ctx) {
       last.error = { at: new Date().toISOString(), where: 'inject', message: String(error?.message ?? error) }
     })
     const sessionId2 = String(sessionOf(handle)?.id ?? '')
-    last.inject = { at: new Date().toISOString(), sessionId: sessionId2, chars: body.length }
-    return { sessionId: sessionId2, chars: body.length }
+    last.inject = { at: new Date().toISOString(), sessionId: sessionId2, chars: body.length, images: images.length }
+    return { sessionId: sessionId2, chars: body.length, images: images.length }
   }
 
   /** 读桌宠运行态：端口会漂（3080 起最多扫 25 个），每次现读。 */
@@ -578,35 +679,68 @@ export function apply(ctx) {
     return parts.every((part) => part.length <= maxChars)
   }
 
-  /** 本地取前两句（每句兜底截到 maxChars）——「不送模型」那条路用。 */
-  function firstSentences(text, maxChars, count = 2) {
-    return splitSentences(text)
-      .slice(0, count)
-      .map((part) => (part.length > maxChars ? part.slice(0, maxChars) : part))
-      .join('')
+  /** 单句兜底截断：优先断在标点，实在没有才硬切。 */
+  function clipSentence(part, maxChars) {
+    const s = String(part ?? '').trim()
+    if (s.length <= maxChars) return s
+    const head = s.slice(0, maxChars)
+    const cut = Math.max(
+      head.lastIndexOf('。'),
+      head.lastIndexOf('！'),
+      head.lastIndexOf('？'),
+      head.lastIndexOf('；'),
+      head.lastIndexOf('，'),
+    )
+    return cut >= Math.floor(maxChars * 0.4) ? head.slice(0, cut + 1) : head + '…'
   }
 
-  /** 把一段话交给桌宠压成「最多两句、每句 ≤ maxText 字」；压不出来返回 ''（调用方回落截断）。 */
+  /**
+   * 本地挑两句：第一句 + 最后一句（每句 ≤ maxChars）。
+   * 【11-25 哥哥报「只读很多时候第一句」】旧版取「前两句」，回复一长就只念开头寒暄，结论在结尾反而听不到。
+   */
+  function pickTwoSentences(text, maxChars) {
+    const parts = splitSentences(text)
+    if (parts.length === 0) return ''
+    const ensure = (s) => (/[。！？!?…]$/.test(s) ? s : s + '。')
+    if (parts.length === 1) return ensure(clipSentence(parts[0], maxChars))
+    const head = clipSentence(parts[0], maxChars)
+    let tailPart = parts[parts.length - 1]
+    if (clipSentence(tailPart, maxChars) === head && parts.length > 2) tailPart = parts[parts.length - 2]
+    const tail = clipSentence(tailPart, maxChars)
+    return tail === head ? ensure(head) : ensure(head) + ensure(tail)
+  }
+
+  /**
+   * 把一段话交给桌宠压成「最多两句、每句 ≤ maxText 字」。
+   * 【11-25 哥哥报「只读很多时候第一句」】以前压不出来就返回 ''，调用方回落到「截到 60 字」，
+   * 整段回复只剩第一句。现在任何失败都回本地兜底（首句 + 末句），绝不返回空。
+   */
   async function summarizeText(text) {
     const body = String(text ?? '').trim()
-    if (body === '' || body.length <= config.maxText) return ''
+    if (body === '') return ''
+    const local = pickTwoSentences(body, config.maxText)
+    if (body.length <= config.maxText) return local
     try {
-      const json = await petPost('/dsh-pet-7340/summarize?pet=main', { text: body, maxChars: config.maxText }, 60000)
+      // 桌宠那边模型的上限是 22 秒（2026-11-26 从 12 秒放宽：12 秒实测正好卡线，一超时就退成
+      // 「首句+末句」，哥哥听到的就是「只念第一段」）。这边留 26 秒收口，仍避免两边同时超时。
+      const json = await petPost('/dsh-pet-7340/summarize?pet=main', { text: body, maxChars: config.maxText }, 26000)
       const sentences = Array.isArray(json?.sentences)
         ? json.sentences.map((s) => String(s ?? '').trim()).filter((s) => s !== '')
         : []
       if (sentences.length > 0) {
-        last.summarize = { at: new Date().toISOString(), chars: body.length, out: sentences.length }
+        last.summarize = { at: new Date().toISOString(), chars: body.length, out: sentences.length, source: json?.source }
         return sentences.join('')
       }
       const joined = String(json?.text ?? '').trim()
       if (joined !== '') {
-        last.summarize = { at: new Date().toISOString(), chars: body.length, out: 1 }
+        last.summarize = { at: new Date().toISOString(), chars: body.length, out: 1, source: json?.source }
         return joined
       }
-      return ''
+      last.summarize = { at: new Date().toISOString(), chars: body.length, out: 0, fallback: true }
+      return local
     } catch {
-      return ''
+      last.summarize = { at: new Date().toISOString(), chars: body.length, out: 0, fallback: true }
+      return local
     }
   }
 
@@ -753,19 +887,25 @@ export function apply(ctx) {
         if (text === '') return
         void (async () => {
           const startedAt = Date.now()
-          // 【本鱼 · 11-03 哥哥定】单句都 ≤ maxText（60 字）就**不送模型**，本地取前两句（合计 ≤120 字）直接念。
+          // 【本鱼 · 11-03 哥哥定】单句都 ≤ maxText（60 字）就**不送模型**，本地挑两句（合计 ≤120 字）直接念。
           // 只有「有一句超过 60 字」才值得让桌宠模型压一遍。
+          // 【11-25】挑句改成「首句 + 末句」：结论常在结尾，取前两句等于只念开头寒暄。
           const plain = plainText(text, 0)
           const fastPath = plain !== '' && sentencesWithin(plain, config.maxText)
           const summarized = fastPath ? '' : await summarizeText(text)
-          const body = fastPath ? firstSentences(plain, config.maxText) : summarized !== '' ? summarized : text
+          // 兜底不再回原文（那会被 toPet 截到 60 字 = 只念第一句），一律用本地两句。
+          const body = fastPath
+            ? pickTwoSentences(plain, config.maxText)
+            : summarized !== ''
+              ? summarized
+              : pickTwoSentences(plain, config.maxText)
           debugTiming(
             `fast=${fastPath ? 1 : 0} prepare=${Date.now() - startedAt}ms chars=${body.length} src=${text.length}`,
           )
           // 【本鱼 · 11-02】短的（≤ maxText）不压摘要，但**照样念**——哥哥报「有气泡没声音」就是这儿：
           // 以前 summarized === '' 时把 speak 置 false，只冒泡不出声。长的才用摘要，免得念全文。
           await toPet(body, sid, {
-            summary: fastPath || summarized !== '',
+            summary: true,
           })
         })().catch((error) => {
           last.error = { at: new Date().toISOString(), where: 'toPet', message: String(error?.message ?? error) }
@@ -862,73 +1002,71 @@ export function apply(ctx) {
       req.on('error', () => resolve(null))
     })
 
-  const unregisterRoute = ctx.webServer.register({
-    kind: 'prefix',
-    path: API_PREFIX,
-    handler: async (req, res) => {
-      // 【汐儿 · 11-16 体检 S2】旧实例（刷新前的那个）不该再接着服务：它手里的配置是陈的，
-      // 拿着陈旧 config 去写 CONFIG_PATH 会把用户刚改好的设置盖回去。
-      if (!isActiveInstance()) return json(res, 503, { ok: false, error: '桥已经被新的插件实例接管' })
-      const url = new URL(req.url ?? '/', 'http://localhost')
-      const route = url.pathname.slice(API_PREFIX.length) || '/'
-      const host = String(req.headers.host ?? '')
-      if (host !== '') publishDiscovery(`http://${host}${API_PREFIX}`)
-      else publishDiscovery(guessBaseUrl())
-      try {
-        if (route === '/state' && req.method === 'GET') {
-          refreshConfig()
-          const runtime = petRuntime()
-          return json(res, 200, {
-            enabled: config.enabled,
-            config,
-            sessions: listSessions(),
-            selected: pickAgent() ? String(sessionOf(pickAgent()).id ?? '') : '',
-            pet: runtime === null ? { ok: false } : { ok: true, port: runtime.port, pid: runtime.pid },
-            mounted: [...mounted],
-            last,
-            debug: {
-              env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /port|dsh|web/i.test(k))),
-              webServerKeys: Object.keys(ctx.webServer ?? {}),
-              webServerPort: ctx.webServer?.port ?? null,
-            },
-            configPath: CONFIG_PATH,
-          })
-        }
-        if (route === '/config' && (req.method === 'POST' || req.method === 'PUT')) {
-          const patch = await readBody(req)
-          if (patch === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
-          config = normalizeConfig(patch)
-          writeJsonAtomic(CONFIG_PATH, config)
-          publishDiscovery(guessBaseUrl())
-          return json(res, 200, { ok: true, config })
-        }
-        if (route === '/say' && req.method === 'POST') {
-          const body = await readBody(req)
-          if (body === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
-          const result = await injectText(body.text, body.sessionId)
-          return json(res, 200, { ok: true, ...result })
-        }
-        if (route === '/look' && req.method === 'POST') {
-          const body = await readBody(req)
-          if (body === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
-          const file = String(body.file ?? '')
-          if (file === '') return json(res, 400, { ok: false, error: 'file 必填' })
-          const result = await petPost('/dsh-pet-7340/look', { file, name: String(body.name ?? '') })
-          return json(res, 200, { ok: true, result })
-        }
-        if (route === '/page' && req.method === 'GET') {
-          return html(res, 200, PAGES)
-        }
-        if (route === '/picker' && req.method === 'GET') {
-          return html(res, 200, PICKER_PAGE)
-        }
-        return json(res, 404, { ok: false, error: `未知端点 ${route}` })
-      } catch (error) {
-        return json(res, 500, { ok: false, error: String(error?.message ?? error) })
+  const routeHandler = async (req, res) => {
+    // 【汐儿 · 11-16 体检 S2】旧实例（刷新前的那个）不该再接着服务：它手里的配置是陈的，
+    // 拿着陈旧 config 去写 CONFIG_PATH 会把用户刚改好的设置盖回去。
+    if (!isActiveInstance()) return json(res, 503, { ok: false, error: '桥已经被新的插件实例接管' })
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const route = url.pathname.slice(API_PREFIX.length) || '/'
+    const host = String(req.headers.host ?? '')
+    if (host !== '') publishDiscovery(`http://${host}${API_PREFIX}`)
+    else publishDiscovery(guessBaseUrl())
+    try {
+      if (route === '/state' && req.method === 'GET') {
+        refreshConfig()
+        const runtime = petRuntime()
+        return json(res, 200, {
+          enabled: config.enabled,
+          config,
+          sessions: listSessions(),
+          selected: pickAgent() ? String(sessionOf(pickAgent()).id ?? '') : '',
+          pet: runtime === null ? { ok: false } : { ok: true, port: runtime.port, pid: runtime.pid },
+          mounted: [...mounted],
+          last,
+          debug: {
+            env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /port|dsh|web/i.test(k))),
+            webServerKeys: Object.keys(ctx.webServer ?? {}),
+            webServerPort: ctx.webServer?.port ?? null,
+          },
+          configPath: CONFIG_PATH,
+        })
       }
-    },
-  })
-  onCleanup(unregisterRoute)
+      if (route === '/config' && (req.method === 'POST' || req.method === 'PUT')) {
+        const patch = await readBody(req)
+        if (patch === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
+        config = normalizeConfig(patch)
+        writeJsonAtomic(CONFIG_PATH, config)
+        publishDiscovery(guessBaseUrl())
+        return json(res, 200, { ok: true, config })
+      }
+      if (route === '/say' && req.method === 'POST') {
+        const body = await readBody(req)
+        if (body === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
+        // 【11-25 任务 2】images：桌宠给的本地图片绝对路径（最多 4 张），和这句话一起进会话
+        const images = Array.isArray(body.images) ? body.images.filter((item) => typeof item === 'string') : []
+        const result = await injectText(body.text, body.sessionId, images)
+        return json(res, 200, { ok: true, ...result })
+      }
+      if (route === '/look' && req.method === 'POST') {
+        const body = await readBody(req)
+        if (body === null) return json(res, 413, { ok: false, error: '请求体太大（上限 200KB）' })
+        const file = String(body.file ?? '')
+        if (file === '') return json(res, 400, { ok: false, error: 'file 必填' })
+        const result = await petPost('/dsh-pet-7340/look', { file, name: String(body.name ?? '') })
+        return json(res, 200, { ok: true, result })
+      }
+      if (route === '/page' && req.method === 'GET') {
+        return html(res, 200, PAGES)
+      }
+      if (route === '/picker' && req.method === 'GET') {
+        return html(res, 200, PICKER_PAGE)
+      }
+      return json(res, 404, { ok: false, error: `未知端点 ${route}` })
+    } catch (error) {
+      return json(res, 500, { ok: false, error: String(error?.message ?? error) })
+    }
+  }
+  claimRoute(ctx, routeHandler, onCleanup)
 }
 
 const PAGES = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">

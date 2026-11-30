@@ -3,7 +3,9 @@ import { Readable } from 'node:stream';
 import { rejectRequest } from './request-security';
 
 export const MAX_REQUEST_BYTES = 1024 * 1024;
-export const MAX_SETTINGS_BYTES = 16 * 1024;
+/** 设置整表上限：页面单个字段最长 16000 字（UTF-8 中文 3 字节/字）+ 四套嗓子草稿，
+ *  16 KB 会直接把正常保存挡成 413。512 KB 留足余量，仍远低于 MAX_REQUEST_BYTES。 */
+export const MAX_SETTINGS_BYTES = 512 * 1024;
 export const BODY_TIMEOUT_MS = 5000;
 
 /** Buffer once before invoking any plugin. Its old readBody then consumes a bounded replay stream. */

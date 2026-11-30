@@ -30,6 +30,7 @@ import { runCheck, packageVersion } from './check';
 import { createStandaloneAi } from './ai-provider';
 import { createPetSettingsService } from './pet-settings';
 import { createProfileService } from './ai-profiles';
+import { createEarTools } from './ear-tools';
 import { createRequestSecurity } from './request-security';
 import { acquireInstanceLock, writeStandaloneRuntime } from './runtime-state';
 import {
@@ -93,6 +94,12 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
   // 所以先留一个转发器，服务就绪后把真实实现填进去（配置落盘时机早于保存动作）。
   let reloadDesktop: () => void = () => {};
   const petSettings = createPetSettingsService(paths.userFile, () => reloadDesktop());
+  // 听写工具：麦克风列表 / 本地模型扫描 / 试听。用设置页同一份配置，路径全部可被环境变量覆盖。
+  const earTools = createEarTools({
+    readSettings: () => petSettings.getSettings(),
+    readAsrSection: () => petSettings.readAsrSection(),
+    dataDir: dirname(paths.userFile),
+  });
   // 模型方案（哥哥 11-11 m19534）：一页签一套，切的时候把对话模型 + 看图 + 声音整份写回。
   // 方案文件放桌宠配置同目录（机器写、不给人手改），密钥跟配置一样只在本机。
   const profiles = createProfileService({
@@ -114,6 +121,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
           extraHeaders: conn.extraHeaders,
         },
         model: petSettings.readModelSection(),
+        asr: petSettings.readAsrSection(),
       };
     },
     applyAi: async (settings) => {
@@ -121,6 +129,9 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     },
     applyModel: (model) => {
       petSettings.applyModelSection(model);
+    },
+    applyAsr: (asr) => {
+      petSettings.applyAsrSection(asr);
     },
   });
   const security = createRequestSecurity();
@@ -154,6 +165,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     ai,
     pet: petSettings,
     profiles,
+    earTools,
     status: () => ({
       name: 'dsh-pet-standalone',
       pid: process.pid,

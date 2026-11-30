@@ -536,7 +536,59 @@ function earSectionField(own: unknown, label: string): { ear?: Record<string, un
     if (typeof src.resident === 'boolean') out.resident = src.resident;
     else warnOnce(label + ':ear.resident', '「' + label + '」的 ear.resident 非法，已忽略');
   }
+  // 【汐儿 · 11-29】麦克风名也要过白名单：漏了它，页面选 K3，听.py 永远只拿到系统默认。
+  if (typeof src.inputDevice === 'string' && src.inputDevice.trim() !== '') out.inputDevice = src.inputDevice.trim();
   return Object.keys(out).length > 0 ? { ear: out } : {};
+}
+
+/**
+ * asr 段：听写模型（本地/联网、地址、模型、key）。
+ * 页面把 asr 写在顶层；mergeEntry 只遍历内置默认键，不显式带出就会被吞掉，
+ * /services/asr 收到 {}，听.py 就报「没有找到本地听写模型」——这是 11-29 实际踩的坑。
+ */
+function asrSectionField(own: unknown, label: string): { asr?: Record<string, unknown> } {
+  if (own === null || typeof own !== 'object' || Array.isArray(own)) return {};
+  const src = own as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (src.mode === 'local' || src.mode === 'remote') out.mode = src.mode;
+  else if (src.mode !== undefined && src.mode !== null) warnOnce(label + ':asr.mode', '「' + label + '」的 asr.mode 非法，已忽略');
+  for (const key of ['localRoot', 'localModel', 'baseUrl', 'model', 'apiKey'] as const) {
+    const value = src[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed !== '') out[key] = trimmed;
+    } else {
+      warnOnce(label + ':asr.' + key, '「' + label + '」的 asr.' + key + ' 非法，已忽略');
+    }
+  }
+  return Object.keys(out).length > 0 ? { asr: out } : {};
+}
+
+/**
+ * look 段：`holdForSpeech` —— 接入 DSH 时「看一眼」要不要按住等一句话一起发。
+ * 【汐儿 · 11-25 m00937】哥哥要一个单独的开关：不想等 8 秒就关掉，看完立刻只投描述。
+ * 默认 true（按住等），陪伴那条路不受它影响。
+ */
+function lookSectionField(own: unknown, label: string): { look?: Record<string, unknown> } {
+  if (own === null || typeof own !== 'object' || Array.isArray(own)) return {};
+  const src = own as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (src.holdForSpeech !== undefined && src.holdForSpeech !== null) {
+    if (typeof src.holdForSpeech === 'boolean') out.holdForSpeech = src.holdForSpeech;
+    else warnOnce(label + ':look.holdForSpeech', '「' + label + '」的 look.holdForSpeech 非法，已忽略');
+  }
+  // 【11-25 任务 5】sendImage：「真发图」——把截图本身也交给模型（默认关，模型不声明能看图就不发）
+  if (src.sendImage !== undefined && src.sendImage !== null) {
+    if (typeof src.sendImage === 'boolean') out.sendImage = src.sendImage;
+    else warnOnce(label + ':look.sendImage', '「' + label + '」的 look.sendImage 非法，已忽略');
+  }
+  // 【11-26 任务 5 合并】visionWithChat：看图直接用对话模型（不单独跑识图），默认关
+  if (src.visionWithChat !== undefined && src.visionWithChat !== null) {
+    if (typeof src.visionWithChat === 'boolean') out.visionWithChat = src.visionWithChat;
+    else warnOnce(label + ':look.visionWithChat', '「' + label + '」的 look.visionWithChat 非法，已忽略');
+  }
+  return Object.keys(out).length > 0 ? { look: out } : {};
 }
 
 /** subtitle 段：只有 sessData 一个键（B站登录信息，看视频抓字幕用）。
@@ -648,8 +700,9 @@ function voiceSectionField(own: unknown, label: string): { voice?: Record<string
 }
 
 /**
- * 「多说几句」侧的两个段（11-18 待办第 5 条）：
+ * 「多说几句」侧的三个段（11-18 待办第 5 条）：
  * - `context.rollChars`：换卷字数（800–20000），默认值在 session.ts 的 ROLL_CHARS；
+ * - `context.cardInject`：每轮注入几张卡（1–20），默认值在 index.ts 的 CARD_INJECT；
  * - `mouth.queueMax`：嘴边最多排几条（1–10），默认值在 level.ts 的 MOUTH_QUEUE_MAX。
  * 这里只把关形状与范围，默认值不复制一份。
  */
@@ -666,6 +719,12 @@ function contextSectionField(own: unknown, label: string): { context?: Record<st
     if (typeof value === 'number' && Number.isFinite(value) && value >= 800 && value <= 20000) {
       out.rollChars = Math.round(value);
     } else warnOnce(label + ':context.rollChars', '「' + label + '」的 context.rollChars 非法，已忽略');
+  }
+  const cardInject = src.cardInject;
+  if (cardInject !== undefined && cardInject !== null) {
+    if (typeof cardInject === 'number' && Number.isFinite(cardInject) && cardInject >= 1 && cardInject <= 20) {
+      out.cardInject = Math.round(cardInject);
+    } else warnOnce(label + ':context.cardInject', '「' + label + '」的 context.cardInject 非法，已忽略');
   }
   return Object.keys(out).length === 0 ? {} : { context: out };
 }
@@ -725,6 +784,8 @@ function mergeEntry(
     ...contextSectionField(overlay?.context, label),
     ...mouthSectionField(overlay?.mouth, label),
     ...earSectionField(overlay?.ear, label),
+    ...asrSectionField(overlay?.asr, label),
+    ...lookSectionField(overlay?.look, label),
   };
 }
 

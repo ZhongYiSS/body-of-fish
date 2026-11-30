@@ -4,7 +4,7 @@ export const petSettingsPage = `<!doctype html>
 <title>桌宠设置</title><link rel="stylesheet" href="/standalone-pet/pet.css">
 <script src="/standalone-pet/pet.js" defer></script></head><body>
 <main><header><span class="fish" aria-hidden="true">🐾</span><p class="local">独立桌宠 / 本机设置</p>
-<h1>桌宠设置</h1><p class="intro">一页改完：外观、位置、手感、人格、对话模型、看图与声音。<br>带「联网」标注的才需要网络，其余都是本地生效。</p></header>
+<h1>桌宠设置</h1><p class="intro">一页改完：外观、位置、手感、人格、对话模型、看图、声音与听写。<br>带「联网」标注的才需要网络，其余都是本地生效。</p></header>
 <form id="settings">
 <div class="gtabs" role="tablist" aria-label="设置大项">
 <button class="gtab is-on" type="button" role="tab" data-gtab="look" aria-selected="true">外观</button>
@@ -58,12 +58,13 @@ export const petSettingsPage = `<!doctype html>
 <button id="profile-rename" class="profile-mini" type="button">改名</button>
 <button id="profile-remove" class="profile-mini" type="button">删除这套</button>
 </div>
-<p class="hint" id="profile-hint" hidden>一套方案 = 对话 + 看图 + 声音的整套设置（联网查那块单独存，不跟方案走）。点页签就换（换之前会先把这一套的改动存回去）；新的一套从当前设置复制出来。</p>
+<p class="hint" id="profile-hint" hidden>一套方案 = 对话 + 看图 + 声音 + 听写的整套设置（联网查那块单独存，不跟方案走）。点页签就换（换之前会先把这一套的改动存回去）；新的一套从当前设置复制出来。</p>
 <fieldset class="model-section"><legend>模型（联网）</legend>
 <div class="mtabs" role="tablist">
 <button class="mtab is-on" type="button" data-mtab="chat">对话模型</button>
 <button class="mtab" type="button" data-mtab="vision">看图</button>
 <button class="mtab" type="button" data-mtab="voice">声音</button>
+<button class="mtab" type="button" data-mtab="asr">听写</button>
 <button class="mtab" type="button" data-mtab="search">联网查</button>
 </div>
 <div class="mpane is-on" data-mpane="chat">
@@ -91,6 +92,13 @@ export const petSettingsPage = `<!doctype html>
 <input id="visionApiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥">
 <label class="check"><input id="clearVisionApiKey" type="checkbox"> 清除识图自己的密钥（回落对话模型那把）</label>
 <label class="check"><input id="clearVisionAddress" type="checkbox"> 清除识图自己的地址（本地地址 + 云端接口，回落对话模型）</label>
+<label class="check"><input id="lookHoldForSpeech" type="checkbox"> 看一眼先按住，等这句话一起说（接不接 DSH 都一样）</label>
+<p class="hint">开着：Alt+G 看完不立刻投，等你紧接着说话就把截图和这句话合成一条发过去（你说多久就等多久，最多 60 秒）；不吭声就等 8 秒后只投描述。关掉：看完立刻只投描述。陪伴那个开关不受影响。</p>
+<label class="check"><input id="lookSendImage" type="checkbox"> 真发图：把截图本身也交给模型，不只是文字描述</label>
+<p class="hint">只在<b>模型能看图</b>时才真的发：接 DSH 时看模型声明（没有 image 输入就只发描述）；独立模式问不出来，先点下面那个按钮试一次，接口不收图就自动退回只发描述。开着费 token，图越大越贵；视频通话那种连续截图不会走这条。</p>
+<label class="check"><input id="lookVisionWithChat" type="checkbox"> 看图直接用对话模型（不单独跑识图）</label>
+<p class="hint">开着：看一眼不再先叫识图出一段描述，截图直接交给<b>对话模型</b>自己看——省一次调用、也省一份钱；他不收图就自动退回「识图出描述」。关着：老样子两段。只管右键「看一眼」这条，<b>定时一眼看和陪伴仍走识图</b>（那边要靠描述判断画面对不对）。</p>
+<div class="probe-row"><button id="probeVision" type="button">检测一次：这个模型收图吗</button><span id="probeVisionState" class="hint"></span></div>
 <p class="hint">本地 = 本机开着的识图服务（LM Studio、ollama 之类）；云端 = 可以单独填地址与密钥，<b>默认跟随对话</b>——地址、模型名、密钥任一项留空，就用「对话模型」那一份。</p>
 <label for="visionHeaders">会话头（每行一条 <code>Key: Value</code>，只对这一项生效；留空 = 不带）</label>
 <textarea id="visionHeaders" rows="3" maxlength="4000" spellcheck="false" placeholder="x-whatever-key: 值"></textarea>
@@ -123,6 +131,37 @@ export const petSettingsPage = `<!doctype html>
 <textarea id="ttsHeaders" rows="3" maxlength="4000" spellcheck="false" placeholder="x-whatever-key: 值"></textarea>
 <p class="hint">GPT-SoVITS 靠「参考音 + 它说的那句话」定音色，两个都要填、且必须对得上；标准接口不用管这两栏。「Windows 自带」离线免费、是机器音；「Edge 在线」不用填地址和 key、要联网。云端时接口地址与密钥可以单独填，留空就沿用对话模型那一份。</p>
 </div>
+<div class="mpane" data-mpane="asr">
+<fieldset><legend>听写模型</legend>
+<div class="pair"><label for="asrMode">用哪个</label><select id="asrMode"><option value="local">本地模型（faster-whisper）</option><option value="remote">联网模型（OpenAI 兼容 /audio/transcriptions）</option></select></div>
+<p class="hint" id="asr-current">当前：还没选听写模型</p>
+<p class="hint">本地 = 本机模型目录；联网 = 你填地址、模型名，key 可空。这里不预置任何服务商或默认模型名，填完在下面直接试听。</p>
+<div data-asr-row="local">
+<div class="pair"><label for="asrLocalRoot">模型目录（填这里再扫描）</label><input id="asrLocalRoot" type="text" maxlength="1024" placeholder="留空 = 自动找（数据目录/models）"><button id="asr-scan" type="button" class="mini">扫描</button></div>
+<div class="pair"><label for="asrLocalModel">用哪个模型</label><select id="asrLocalModel"><option value="">（先扫描或填目录）</option></select><span id="asr-scan-state" class="test-result"></span></div>
+<p class="hint">找不到模型：先在模型目录里填 faster-whisper 模型所在的那一层（子目录里有 <code>model.bin</code> 或 <code>config.json</code>），再点扫描；留空只会自动找桌宠数据目录下的 <code>models</code>，不写死这台机器的盘符。</p>
+</div>
+<div data-asr-row="remote">
+<div class="pair"><label for="asrBaseUrl">接口地址</label><input id="asrBaseUrl" type="url" maxlength="2048" placeholder="https://你的服务商/v1" spellcheck="false"></div>
+<p class="hint">填 base（到 <code>/v1</code>）或完整 <code>.../audio/transcriptions</code> 都认。</p>
+<div class="pair"><label for="asrModel">模型名</label><input id="asrModel" type="text" maxlength="200" placeholder="填服务商给的模型名" spellcheck="false"></div>
+<label for="asrApiKey">API 密钥 <span id="asr-key-state" class="hint">尚未设置</span></label>
+<input id="asrApiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="可空；留空 = 保留已保存的 key">
+<label class="check"><input id="clearAsrApiKey" type="checkbox"> 清除听写用的 key</label>
+<p class="hint">联网试听会真发一次请求，可能计费。key 只存在本机配置里，不会写进日志。</p>
+</div>
+</fieldset>
+<fieldset><legend>麦克风与试听</legend>
+<div class="pair"><label for="earInputDevice">麦克风</label><select id="earInputDevice"><option value="">系统默认</option></select><button id="ear-mic-refresh" type="button" class="mini">刷新</button></div>
+<p class="hint">列的是 Windows 的输入设备，存的是设备名（不是序号，换 USB 口不会错位）。选不到就回系统默认。</p>
+<label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
+<p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
+<div class="test-row"><button id="ear-test" type="button">录 3 秒试试</button><span id="ear-test-state" class="test-result" role="status" aria-live="polite"></span></div>
+<audio id="ear-test-audio" controls hidden></audio>
+<pre id="ear-test-text" class="test-result"></pre>
+<p class="hint">按当前「本地 / 联网」后端真跑一次；联网可能计费。只录这 3 秒，不常开麦；转写文本和耗时都会显示出来。</p>
+</fieldset>
+</div>
 <div class="mpane" data-mpane="search">
 <fieldset><legend>联网查（搜索）</legend>
 <div class="pair"><label for="searchProvider">搜索来源</label><select id="searchProvider"><option value="free">免费（抓搜索引擎结果页）</option><option value="deepseek">DeepSeek 搜索（要 key，一条能带六七百字摘要）</option></select></div>
@@ -140,15 +179,21 @@ export const petSettingsPage = `<!doctype html>
 <div class="pair"><label for="contextRollChars">换卷字数（800–20000，越小记得越细）</label><input id="contextRollChars" type="number" min="800" max="20000" step="100"></div>
 <div class="pair"><label for="contextCardInject">每次注入几张卡片（1–20）</label><input id="contextCardInject" type="number" min="1" max="20" step="1"></div>
 <div class="pair"><label for="mouthQueueMax">嘴边最多排几条（1–10）</label><input id="mouthQueueMax" type="number" min="1" max="10" step="1"></div>
-<fieldset><legend>耳朵（听写）</legend>
-<label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
-<p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
-</fieldset>
 <fieldset><legend>全局快捷键</legend>
 <div class="pair"><label for="earHotkey">按住说话</label><input id="earHotkey" type="text" maxlength="32" placeholder="留空 = Alt+T"></div>
 <div class="pair"><label for="peekHotkey">看一眼屏幕</label><input id="peekHotkey" type="text" maxlength="32" placeholder="留空 = Alt+G"></div>
 <div class="pair"><label for="sayHotkey">说一句</label><input id="sayHotkey" type="text" maxlength="32" placeholder="留空 = Alt+S"></div>
 <p class="hint">写成 <code>Alt+T</code> 这种形状（修饰键加主键，可多个修饰键）。留空就用默认；改完保存，桌面壳会自己跟上，不用重启。被别的软件占用时会注册失败，换一个组合试试。</p>
+</fieldset>
+<fieldset><legend>打断规则（只读）</legend>
+<table class="rule-table"><thead><tr><th>等级</th><th>什么时候</th><th>能打断谁</th></tr></thead><tbody>
+<tr><td>5</td><td>听一句 / 紧急提醒</td><td>立刻打断，连正在说的 5 也掐</td></tr>
+<tr><td>4</td><td>手动（看一眼 / 说一句 / 桥）</td><td>打断 3 / 2 / 1；对 4、5 让路</td></tr>
+<tr><td>3</td><td>对话</td><td>打断 2 / 1；对 3 只顶还没开播；对 4、5 让路</td></tr>
+<tr><td>2</td><td>主动（陪伴 / 一眼看）</td><td>只打断 1（碎碎念）</td></tr>
+<tr><td>1</td><td>碎碎念</td><td>谁都不打断，嘴忙就丢</td></tr>
+</tbody></table>
+<p class="hint">这是现有的五级台阶，不在设置页改；按住说话的快捷键在上面。听写模型和试听在「模型 → 听写」页。</p>
 </fieldset>
 </div>
 <div class="gpane" data-gpane="watch">
@@ -160,6 +205,7 @@ export const petSettingsPage = `<!doctype html>
 <button id="watch-prompt-reset" type="button" class="mini">恢复这一栏的默认</button></p>
 <label for="subtitleSessData">B站登录信息（SESSDATA）</label>
 <input id="subtitleSessData" type="password" autocomplete="off" maxlength="4096" placeholder="粘贴 SESSDATA 的值，或整段 SESSDATA=…；留空 = 不抓字幕">
+<label class="check"><input id="clearSubtitleSessData" type="checkbox"> 清除已保存的 SESSDATA</label>
 <p class="hint">这是 B站登录凭证（一个 cookie），<b>不是账号密码</b>。填了之后看 B站视频，她会去抓「你现在播放位置前后两分钟」的字幕当参考，台词和剧情就能对上；留空就只看画面。</p>
 <p class="hint"><b>怎么拿</b>：① 用浏览器打开 bilibili.com 并确认已登录；② 按 F12 打开开发者工具；③ 在 Edge 里点「应用程序 / Application」→ 左侧「Cookies / Cookie」→ <code>https://www.bilibili.com</code>；④ 在列表里找到名字是 <code>SESSDATA</code> 的那一行，复制它「值 / Value」那一列（一长串，里面有 <code>%2C</code> 之类的编码）。</p>
 <p class="hint"><b>怎么填</b>：直接把那一长串值粘进来就行，要不要带 <code>SESSDATA=</code> 前缀都可以；粘整段 cookie 也行。填完点下面的保存。</p>
@@ -182,13 +228,13 @@ export const petSettingsPage = `<!doctype html>
 <div class="pair"><label for="watchStillHeight">兜底图高（像素）</label><input id="watchStillHeight" type="number" min="200" max="2560" step="20"></div>
 <p class="hint">三档节奏：两次出图最短间隔（秒）/ 轻变化累计多少秒就出一张 / 完全没动时多久兜底一张。</p>
 <div class="pair"><label for="watchCalmMinGapSec">轻 · 最短间隔</label><input id="watchCalmMinGapSec" type="number" min="1" max="3600" step="1"></div>
-<div class="pair"><label for="watchCalmIntegralSec">轻 · 累计秒</label><input id="watchCalmIntegralSec" type="number" min="0.2" max="3600" step="0.5"></div>
+<div class="pair"><label for="watchCalmIntegralSec">轻 · 累计秒</label><input id="watchCalmIntegralSec" type="number" min="0.2" max="3600" step="0.1"></div>
 <div class="pair"><label for="watchCalmFloorSec">轻 · 兜底秒</label><input id="watchCalmFloorSec" type="number" min="5" max="36000" step="5"></div>
 <div class="pair"><label for="watchNormalMinGapSec">正常 · 最短间隔</label><input id="watchNormalMinGapSec" type="number" min="1" max="3600" step="1"></div>
-<div class="pair"><label for="watchNormalIntegralSec">正常 · 累计秒</label><input id="watchNormalIntegralSec" type="number" min="0.2" max="3600" step="0.5"></div>
+<div class="pair"><label for="watchNormalIntegralSec">正常 · 累计秒</label><input id="watchNormalIntegralSec" type="number" min="0.2" max="3600" step="0.1"></div>
 <div class="pair"><label for="watchNormalFloorSec">正常 · 兜底秒</label><input id="watchNormalFloorSec" type="number" min="5" max="36000" step="5"></div>
 <div class="pair"><label for="watchDenseMinGapSec">密 · 最短间隔</label><input id="watchDenseMinGapSec" type="number" min="1" max="3600" step="1"></div>
-<div class="pair"><label for="watchDenseIntegralSec">密 · 累计秒</label><input id="watchDenseIntegralSec" type="number" min="0.2" max="3600" step="0.5"></div>
+<div class="pair"><label for="watchDenseIntegralSec">密 · 累计秒</label><input id="watchDenseIntegralSec" type="number" min="0.2" max="3600" step="0.1"></div>
 <div class="pair"><label for="watchDenseFloorSec">密 · 兜底秒</label><input id="watchDenseFloorSec" type="number" min="5" max="36000" step="5"></div>
 <div class="test-row"><button id="watch-stats-btn" type="button">看一眼最近 20 张</button><span id="watch-stats-status" class="test-result" role="status" aria-live="polite"></span></div>
 <table id="watch-stats-table" hidden><thead><tr><th>时间</th><th>类型</th><th>分数</th><th>识图</th><th>说了没</th></tr></thead><tbody></tbody></table>
@@ -247,6 +293,10 @@ button.mini{background:#fff;color:var(--blue);border:1.5px solid var(--blue);min
 .ptab:disabled{opacity:.55;cursor:default}
 .profile-mini{background:#fff;color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12.5px;cursor:pointer}
 .profile-mini:hover{color:var(--blue);border-color:var(--blue)}
+.rule-table{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0}
+.rule-table th,.rule-table td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+.rule-table th{color:var(--muted);font-weight:600}
+#ear-test-audio{width:100%;margin-top:8px}
 #watch-stats-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:10px}
 #watch-stats-table th,#watch-stats-table td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
 #watch-stats-table th{color:var(--muted);font-weight:600}#status{margin:0;font-size:13px;color:var(--muted);flex:1 1 200px}
@@ -268,6 +318,9 @@ export const petSettingsScript = `
   const PET = '/standalone-pet/settings';
   const AI = '/standalone-ai/settings';
   const PROFILES = '/standalone-pet/profiles';
+  const AUDIO_INPUTS = '/standalone-pet/audio-inputs';
+  const ASR_MODELS = '/standalone-pet/asr-models';
+  const ASR_TEST = '/standalone-pet/asr-test';
   // 【汐儿 · 11-16】窗口列表的路由单独一个常量：之前这里手滑写了不存在的 ROUTE，
   // fetch 直接 ReferenceError，又被 loadWindows 里的空 catch 吞掉 → 下拉永远是空的。
   const WINDOWS = '/dsh-pet-7340/windows';
@@ -320,6 +373,10 @@ export const petSettingsScript = `
   var VOICE_PICKS = ['model', 'tts', 'windows', 'edge'];
   var voicePickNow = 'model';
   var voiceDraft = {};
+  /** 四块各自有没有存过密钥（密钥本身不回显） */
+  var voicePresetKeys = {};
+  // 【11-25 体检】页面读到的那份配置的版本戳：保存时带回去，磁盘变了就 409（双开互相覆盖）
+  var configRevision = '';
   function saveVoiceInputs() {
     var d = voiceDraft[voicePickNow] || (voiceDraft[voicePickNow] = {});
     d.endpoint = get('voiceEndpoint').value.trim();
@@ -338,6 +395,8 @@ export const petSettingsScript = `
     get('voicePromptText').value = d.promptText || '';
     get('voiceBaseUrl').value = d.baseUrl || '';
     get('voiceApiKey').value = '';
+    var keyState = get('voice-key-state');
+    if (keyState) keyState.textContent = voicePresetKeys[voicePickNow] ? '已保存 · 不回显' : '尚未设置';
     get('clearVoiceApiKey').checked = false;
     get('clearVoiceAddress').checked = false;
   }
@@ -369,6 +428,7 @@ export const petSettingsScript = `
   }
   function seedVoiceDraft(data) {
     voiceDraft = {};
+    voicePresetKeys = (data && data.voicePresetKeys) || {};
     var presets = data && data.voicePresets ? data.voicePresets : {};
     for (var i = 0; i < VOICE_PICKS.length; i += 1) {
       var key = VOICE_PICKS[i];
@@ -387,12 +447,13 @@ export const petSettingsScript = `
   }
 
   function fillPet(data) {
+    configRevision = typeof data.revision === 'string' ? data.revision : '';
     for (const id of ['name', 'fontFamily', 'corner', 'persona', 'visionMode', 'visionEndpoint', 'visionModel',
       'visionBaseUrl', 'voiceHeaders', 'ttsHeaders', 'voiceMode', 'voiceProtocol', 'voiceEndpoint', 'voiceModel', 'voiceBaseUrl',
       'voiceRefAudio', 'voicePromptText', 'voiceVolume', 'voiceStaleSec', 'voiceGapMs',
       'contextRollChars', 'contextCardInject', 'mouthQueueMax',
-      'searchBaseUrl', 'searchModel',
-      'earHotkey', 'peekHotkey', 'sayHotkey']) {
+      'searchBaseUrl', 'searchModel', 'asrLocalRoot', 'asrLocalModel', 'asrBaseUrl', 'asrModel',
+      'earInputDevice', 'earHotkey', 'peekHotkey', 'sayHotkey']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
     // 联网查的来源 + 「key 有没有填过」（key 本身不回显，输入框清空、清空勾选框复位）
@@ -415,8 +476,41 @@ export const petSettingsScript = `
     for (const id of ['size', 'marginX', 'marginY', 'fontSize', 'gravity', 'restitution', 'groundFriction', 'throwPower']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
-    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'earResident']) {
+    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'earResident', 'lookHoldForSpeech', 'lookSendImage', 'lookVisionWithChat']) {
       const el = get(id); if (el) el.checked = data[id] === true;
+    }
+    // 听写：模式、本地模型下拉、key 状态；地址/模型已在上面按文本框回填
+    const asrModeSel = get('asrMode');
+    if (asrModeSel) asrModeSel.value = data.asrMode === 'remote' ? 'remote' : 'local';
+    const asrKeyState = get('asr-key-state');
+    if (asrKeyState) asrKeyState.textContent = data.hasAsrApiKey === true ? '已保存 · 不回显' : '尚未设置';
+    const asrKeyInput = get('asrApiKey'); if (asrKeyInput) asrKeyInput.value = '';
+    const clearAsr = get('clearAsrApiKey'); if (clearAsr) clearAsr.checked = false;
+    const asrModelSel = get('asrLocalModel');
+    if (asrModelSel) {
+      asrModelSel.innerHTML = '<option value="">（先扫描或填目录）</option>';
+      const savedModel = typeof data.asrLocalModel === 'string' ? data.asrLocalModel : '';
+      if (savedModel) {
+        const opt = document.createElement('option');
+        opt.value = savedModel; opt.textContent = savedModel; opt.selected = true;
+        asrModelSel.appendChild(opt);
+      }
+    }
+    const micSel = get('earInputDevice');
+    if (micSel && typeof data.earInputDevice === 'string' && data.earInputDevice) {
+      if (!Array.prototype.some.call(micSel.options, (o) => o.value === data.earInputDevice)) {
+        const opt = document.createElement('option');
+        opt.value = data.earInputDevice; opt.textContent = data.earInputDevice;
+        micSel.appendChild(opt);
+      }
+      micSel.value = data.earInputDevice;
+    }
+    showAsrMode();
+    void loadAsrModels();
+    // 探测结果只在这次页面里有效：重新读配置就把「不收图」的假锁解开，别让旧结论卡住开关
+    {
+      const state = get('probeVisionState'); if (state) state.textContent = '';
+      const box = get('lookSendImage'); if (box) box.disabled = false;
     }
     // 陪伴：四套提示词留空 = 用默认；数字原样回填；默认值留着给「恢复这一栏」
     for (const id of ['watchPrompt', 'watchDetailPrompt']) {
@@ -444,7 +538,15 @@ export const petSettingsScript = `
       hwndSel.value = want;
     }
     const sess = get('subtitleSessData');
-    if (sess) sess.value = typeof data.subtitleSessData === 'string' ? data.subtitleSessData : '';
+    if (sess) {
+      // 登录凭证不回显：只告诉有没有，留空不动，要清掉勾下面那个框
+      sess.value = '';
+      sess.placeholder = data.hasSubtitleSessData
+        ? '已保存 · 不回显；填新值覆盖，留空不改'
+        : '粘贴 SESSDATA 的值，或整段 SESSDATA=…；留空 = 不抓字幕';
+      const clear = get('clearSubtitleSessData');
+      if (clear) clear.checked = false;
+    }
     if (data.watchPromptDefault || data.watchDetailPromptDefault) {
       watchDefaults = {
         game: String(data.watchPromptDefault || ''),
@@ -489,6 +591,12 @@ export const petSettingsScript = `
       });
     }
   }
+  /** 数字框：空 = 不发这个字段；填了非数字就发 NaN（服务端会点名报错，不会静默存 0） */
+  function numOrUndef(id) {
+    const el = get(id);
+    if (!el || el.value.trim() === '') return undefined;
+    return Number(el.value);
+  }
   function petBody() {
     const body = {
       name: get('name').value.trim(), size: Number(get('size').value),
@@ -499,7 +607,17 @@ export const petSettingsScript = `
       hintX: Math.round(hintPos.x), hintY: Math.round(hintPos.y), hintSize: Number(get('hintSize').value),
       gravity: Number(get('gravity').value), restitution: Number(get('restitution').value),
       groundFriction: Number(get('groundFriction').value), throwPower: Number(get('throwPower').value),
-      ceilingBounce: get('ceilingBounce').checked, earResident: get('earResident').checked, persona: get('persona').value.trim(),
+      ceilingBounce: get('ceilingBounce').checked, earResident: get('earResident').checked,
+      earInputDevice: get('earInputDevice') ? get('earInputDevice').value : '',
+      asrMode: get('asrMode') ? get('asrMode').value : undefined,
+      asrLocalRoot: get('asrLocalRoot') ? get('asrLocalRoot').value.trim() : undefined,
+      asrLocalModel: get('asrLocalModel') ? get('asrLocalModel').value : undefined,
+      asrBaseUrl: get('asrBaseUrl') ? get('asrBaseUrl').value.trim() : undefined,
+      asrModel: get('asrModel') ? get('asrModel').value.trim() : undefined,
+      clearAsrApiKey: get('clearAsrApiKey') ? get('clearAsrApiKey').checked : undefined,
+      lookHoldForSpeech: get('lookHoldForSpeech').checked, lookSendImage: get('lookSendImage').checked,
+      lookVisionWithChat: get('lookVisionWithChat').checked,
+      persona: get('persona').value.trim(),
       visionMode: get('visionMode').value, visionEndpoint: get('visionEndpoint').value.trim(),
       visionModel: get('visionModel').value.trim(), voiceMode: get('voiceMode').value,
       visionBaseUrl: get('visionBaseUrl').value.trim(), clearVisionApiKey: get('clearVisionApiKey').checked,
@@ -509,11 +627,12 @@ export const petSettingsScript = `
       voiceModel: get('voiceModel').value.trim(), voiceRefAudio: get('voiceRefAudio').value.trim(),
       voicePromptText: get('voicePromptText').value.trim(),
       voiceVolume: Number(get('voiceVolume').value),
-      contextRollChars: Number(get('contextRollChars').value),
-      contextCardInject: Number(get('contextCardInject').value),
-      mouthQueueMax: Number(get('mouthQueueMax').value),
-      voiceStaleSec: Number(get('voiceStaleSec').value),
-      voiceGapMs: Number(get('voiceGapMs').value),
+      // 空输入框 = 这次不改（别让 Number('') 变成 0，整页被 400 挡回来）
+      contextRollChars: numOrUndef('contextRollChars'),
+      contextCardInject: numOrUndef('contextCardInject'),
+      mouthQueueMax: numOrUndef('mouthQueueMax'),
+      voiceStaleSec: numOrUndef('voiceStaleSec'),
+      voiceGapMs: numOrUndef('voiceGapMs'),
       voiceBaseUrl: get('voiceBaseUrl').value.trim(), clearVoiceApiKey: get('clearVoiceApiKey').checked,
       clearVoiceAddress: get('clearVoiceAddress').checked,
       // 快捷键：留空 = 用默认（Alt+T / Alt+G / Alt+S），写成空串交给后端删键
@@ -529,15 +648,19 @@ export const petSettingsScript = `
       watchWindowHwnd: get('watchWindowHwnd') ? Number(get('watchWindowHwnd').value) : undefined,
       watchDetailPrompt: get('watchDetailPrompt') ? get('watchDetailPrompt').value : undefined,
       subtitleSessData: get('subtitleSessData') ? get('subtitleSessData').value.trim() : undefined,
+      clearSubtitleSessData: get('clearSubtitleSessData') ? get('clearSubtitleSessData').checked : undefined,
+      baseRevision: configRevision,
     };
     for (const id of WATCH_NUMBERS) {
-      const el = get(id); if (el && el.value !== '') body[id] = Number(el.value);
+      const value = numOrUndef(id); if (value !== undefined) body[id] = value;
     }
     // 密钥只在非空时提交（空 = 保留已保存的那把）
     const visionKey = get('visionApiKey').value; if (visionKey) body.visionApiKey = visionKey;
     const voiceKey = get('voiceApiKey').value; if (voiceKey) body.voiceApiKey = voiceKey;
     const searchKeyEl = get('searchApiKey');
     if (searchKeyEl && searchKeyEl.value) body.searchApiKey = searchKeyEl.value;
+    const asrKeyEl = get('asrApiKey');
+    if (asrKeyEl && asrKeyEl.value) body.asrApiKey = asrKeyEl.value;
     // 嗓子四块：当前这块 + 四块的草稿一起送（服务端按 pick 套用，别块的字段不丢）
     saveVoiceInputs();
     body.voicePick = voicePickNow;
@@ -602,6 +725,39 @@ export const petSettingsScript = `
       } finally { testBtn.disabled = false; }
     });
   }
+  // 【11-25 任务 5】「检测一次」：独立模式的模型元数据里没有 inputModalities，
+  // 只能真发一张小图问接口收不收。说不收就把「真发图」勾掉并锁住，等换模型再测。
+  {
+    const probeBtn = get('probeVision');
+    const probeState = get('probeVisionState');
+    if (probeBtn && probeState) {
+      probeBtn.addEventListener('click', async () => {
+        probeBtn.disabled = true;
+        probeState.className = 'hint';
+        probeState.textContent = '正在发一张小图试探…';
+        try {
+          const response = await fetch('/standalone-ai/test', {
+            method: 'POST', credentials: 'omit', cache: 'no-store',
+            headers: { 'X-DSH-Pet-Token': token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'vision' }),
+          });
+          const data = await response.json();
+          const yes = data.ok === true && data.supportsImages === true;
+          const no = data.ok === true && data.supportsImages === false;
+          probeState.className = 'hint' + (no ? ' test-error' : '');
+          probeState.textContent = (yes ? '✓ ' : no ? '✗ ' : '· ') + (data.message || data.error || '没测出结果');
+          const box = get('lookSendImage');
+          if (box) {
+            if (no) { box.checked = false; box.disabled = true; }
+            else box.disabled = false;
+          }
+        } catch (error) {
+          probeState.className = 'hint test-error';
+          probeState.textContent = '✗ 请求异常：' + (error && error.message ? error.message : String(error));
+        } finally { probeBtn.disabled = false; }
+      });
+    }
+  }
   async function load() {
     if (!token) throw new Error('请从桌宠菜单或本机启动器打开设置，以获得本次运行的访问凭据。');
     // 【汐儿 · 11-16 m22720】以前读宠物设置失败会被吞成空对象 → 表单退回默认值，
@@ -609,6 +765,7 @@ export const petSettingsScript = `
     const [ai, pet] = await Promise.all([request(AI, 'GET'), request(PET, 'GET')]);
     fillPet(pet);
     fillAi(ai);
+    void loadAudioInputs();
     message('设置只在本机保存。', null);
   }
   async function doSave() {
@@ -722,10 +879,14 @@ export const petSettingsScript = `
   // 留着只会让「恢复默认」点不动。
   const MODEL_TABS = Array.prototype.slice.call(document.querySelectorAll('.mtab'));
   const MODEL_PANES = Array.prototype.slice.call(document.querySelectorAll('.mpane'));
-  // 大项页签：外观 / 模型 / 陪伴 / 其他（【汐儿 · 11-15】哥哥说「挤在一起要滑很久」）
+  // 大项页签：外观 / 模型 / 陪伴 / 其他（听写已经并进「模型」，不再单开一页）
   const GPANES = ['look', 'model', 'watch', 'more'];
   let currentPane = 'look';
   function showPane(name) {
+    if (name === 'ear') {
+      name = 'model';
+      showModelTab('asr');
+    }
     if (GPANES.indexOf(name) < 0) name = 'look';
     currentPane = name;
     Array.prototype.slice.call(document.querySelectorAll('.gtab')).forEach(function (btn) {
@@ -752,10 +913,128 @@ export const petSettingsScript = `
   });
   const volumeInput = get('voiceVolume');
   if (volumeInput) volumeInput.addEventListener('input', showVolume);
+  const asrModeEl = get('asrMode');
+  if (asrModeEl) asrModeEl.addEventListener('change', showAsrMode);
+  const asrLocalModelEl = get('asrLocalModel');
+  if (asrLocalModelEl) asrLocalModelEl.addEventListener('change', updateAsrCurrent);
+  const asrModelEl = get('asrModel');
+  if (asrModelEl) asrModelEl.addEventListener('input', updateAsrCurrent);
+  const asrBaseUrlEl = get('asrBaseUrl');
+  if (asrBaseUrlEl) asrBaseUrlEl.addEventListener('input', updateAsrCurrent);
+  const asrScanEl = get('asr-scan');
+  if (asrScanEl) asrScanEl.addEventListener('click', function () { void loadAsrModels(); });
+  const micRefreshEl = get('ear-mic-refresh');
+  if (micRefreshEl) micRefreshEl.addEventListener('click', function () { void loadAudioInputs(); });
+  const earTestEl = get('ear-test');
+  if (earTestEl) earTestEl.addEventListener('click', function () { void runAsrTest(); });
   showPane('look');
   showHint();
 
   // 【汐儿 · 11-16 m21257】窗口下拉：现列一次（只列有标题、够大的窗口）
+  // 听写：本地 / 联网只显示对应那一组（不影响保存：两组值都留在表单里）
+  function showAsrMode() {
+    const mode = get('asrMode') && get('asrMode').value === 'remote' ? 'remote' : 'local';
+    Array.prototype.slice.call(document.querySelectorAll('[data-asr-row]')).forEach(function (row) {
+      row.hidden = row.getAttribute('data-asr-row') !== mode;
+    });
+    updateAsrCurrent();
+  }
+  function updateAsrCurrent() {
+    const current = get('asr-current');
+    if (!current) return;
+    const mode = get('asrMode') && get('asrMode').value === 'remote' ? 'remote' : 'local';
+    if (mode === 'remote') {
+      const model = get('asrModel') ? get('asrModel').value.trim() : '';
+      const base = get('asrBaseUrl') ? get('asrBaseUrl').value.trim() : '';
+      current.textContent = '当前：联网' + (model ? ' · ' + model : ' · 模型名还没填') + (base ? '' : ' · 地址还没填');
+      return;
+    }
+    const select = get('asrLocalModel');
+    const selected = select && select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
+    current.textContent = selected && selected.value ? '当前：本地 · ' + selected.textContent : '当前：还没选模型（填目录后点扫描）';
+  }
+  async function loadAsrModels() {
+    const state = get('asr-scan-state');
+    const select = get('asrLocalModel');
+    const rootInput = get('asrLocalRoot');
+    if (!state || !select) return;
+    const keep = select.value;
+    state.textContent = '正在扫描…';
+    try {
+      const root = rootInput ? rootInput.value.trim() : '';
+      const data = await request(ASR_MODELS + (root ? '?root=' + encodeURIComponent(root) : ''), 'GET');
+      const models = Array.isArray(data.models) ? data.models : [];
+      select.innerHTML = '<option value="">（先扫描或填目录）</option>';
+      models.forEach(function (item) {
+        const option = document.createElement('option');
+        option.value = String(item.path || '');
+        option.textContent = String(item.name || item.path || '');
+        option.title = String(item.path || '');
+        select.appendChild(option);
+      });
+      if (keep && !Array.prototype.some.call(select.options, function (o) { return o.value === keep; })) {
+        const option = document.createElement('option');
+        option.value = keep; option.textContent = keep;
+        select.appendChild(option);
+      }
+      if (keep) select.value = keep;
+      else if (models.length > 0) select.value = String(models[0].path || '');
+      state.textContent = models.length > 0
+        ? '找到 ' + models.length + ' 个模型' + (root ? '' : '（自动找：' + String(data.root || '') + '）')
+        : '这个目录没找到 faster-whisper 模型';
+      updateAsrCurrent();
+    } catch (error) {
+      state.textContent = error && error.message ? error.message : String(error);
+      updateAsrCurrent();
+    }
+  }
+  async function loadAudioInputs() {
+    const select = get('earInputDevice');
+    if (!select) return;
+    const keep = select.value;
+    try {
+      const data = await request(AUDIO_INPUTS, 'GET');
+      const devices = Array.isArray(data.devices) ? data.devices : [];
+      select.innerHTML = '<option value="">系统默认</option>';
+      devices.forEach(function (item) {
+        const option = document.createElement('option');
+        option.value = String(item.name || item.id || '');
+        option.textContent = String(item.name || item.id || '');
+        select.appendChild(option);
+      });
+      if (keep && !Array.prototype.some.call(select.options, function (o) { return o.value === keep; })) {
+        const option = document.createElement('option');
+        option.value = keep; option.textContent = keep;
+        select.appendChild(option);
+      }
+      if (keep) select.value = keep;
+    } catch { /* 列不到设备就保留系统默认，不影响保存 */ }
+  }
+  async function runAsrTest() {
+    const button = get('ear-test');
+    const state = get('ear-test-state');
+    const audio = get('ear-test-audio');
+    const text = get('ear-test-text');
+    if (!button || !state) return;
+    button.disabled = true;
+    state.textContent = '正在录 3 秒…（说完等一下转写）';
+    if (text) text.textContent = '';
+    if (audio) { audio.hidden = true; audio.removeAttribute('src'); }
+    try {
+      const data = await request(ASR_TEST, 'POST', { seconds: 3 });
+      state.textContent = data.ms ? '转写完成 · ' + data.ms + ' ms' : '转写完成';
+      if (text) text.textContent = data.text ? data.text : '（这段没听出话）';
+      if (audio && data.audioBase64) {
+        audio.src = 'data:audio/wav;base64,' + data.audioBase64;
+        audio.hidden = false;
+        audio.play().catch(function () { /* 浏览器不让自动播就等用户点播放键 */ });
+      }
+    } catch (error) {
+      state.textContent = error && error.message ? error.message : String(error);
+    } finally {
+      button.disabled = false;
+    }
+  }
   async function loadWindows() {
     const sel = get('watchWindowHwnd');
     if (!sel) return;

@@ -11,6 +11,10 @@ import { takeReadySentences } from './say-split.ts';
 import { generateChatViaGateway } from './chat.ts';
 
 const INDEX = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+const MIND = readFileSync(new URL('./mind/chat.ts', import.meta.url), 'utf8');
+// 【11-26 模块化第 50 步】顺序与池子搬去 say/loop.ts 与 say/synth.ts：结构断言跟着搬
+const LOOP = readFileSync(new URL('./say/loop.ts', import.meta.url), 'utf8');
+const SYNTH = readFileSync(new URL('./say/synth.ts', import.meta.url), 'utf8');
 
 describe('takeReadySentences —— 流式攒句', () => {
   test('半句不算：末段还会继续长，final 之前只给确定下来的句子', () => {
@@ -97,16 +101,24 @@ describe('generateChatViaGateway —— 边收边报句', () => {
 
 describe('宿主的提前合成池 —— 接线不能白合成', () => {
   test('对话那条网关生成会把每句丢进 warmSynth', () => {
-    assert.ok(INDEX.includes('mine.signal, warmFirstSentence)'));
+    // 11-25 任务 5 之后调用被扩成多行（末尾多了一个「带图」参数），别按整行字符串钉死
+    assert.ok(INDEX.includes('mine.signal,'), '这一轮要带自己的取消信号');
+    assert.ok(INDEX.includes('warmFirst: (line) => warmSynth(line)'), '首句要交给 warmSynth 预热');
+    assert.match(
+    MIND,
+    /held !== null && \(deps\.sendImageEnabled\(\) \|\| held\.attachImage\)/,
+    '真发图开关开着（或这一眼是合并模式）才把截图交给网关',
+  );
+  assert.match(MIND, /shot: attach && held !== null \? held\.shot : undefined/, '截图从按住的这一眼里取');
   });
 
   test('播放侧只对首句取池子，后面的句子串在它后面（不然两句同时合成又堵嗓子）', () => {
-    assert.ok(INDEX.includes('const warm = i === 0 ? takeWarmSynth(line) : undefined;'));
-    assert.ok(INDEX.includes('const task = warm ?? synthChain.then(() => synthLine(line));'));
+    assert.ok(LOOP.includes('const warm: Promise<SynthClip | null> | undefined = i === 0 ? deps.synth.take(line) : undefined;'));
+    assert.ok(LOOP.includes('const task = warm ?? synthChain.then(() => deps.synth.synth(line));'));
   });
 
   test('嗓子没接上就不预热；池子 60 秒过期', () => {
-    assert.ok(INDEX.includes("if (!servicesProvider('main').voice.available().ready) return;"));
-    assert.ok(INDEX.includes('const SYNTH_WARM_TTL_MS = 60_000;'));
+    assert.ok(SYNTH.includes('if (!deps.ready()) return;'));
+    assert.ok(SYNTH.includes('export const SYNTH_WARM_TTL_MS = 60_000;'));
   });
 });

@@ -3,14 +3,30 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { StandaloneAiSettings } from './ai-config';
 
 export type AiFetch = typeof globalThis.fetch;
+/** 图片输入的媒体类型（与 dsh 的 ImageMediaType 同一口径，只认这四种） */
+export type AiImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+/**
+ * 一条消息里的图片块。**自带字节**（base64，不带 `data:` 前缀）：
+ * 独立模式没有宿主附件服务，拿不到 attachmentId，只能把图本身带过来。
+ */
+export interface AiImagePart {
+  type: 'image';
+  mediaType: AiImageMediaType;
+  data: string;
+}
+export type AiContentPart = { type: 'text'; text: string } | AiImagePart;
 export interface AiTextMessage {
   role: 'user' | 'assistant';
-  content: string;
+  /** 纯文本时仍是字符串（与旧请求逐字一致）；带图时是 [文字, 图片…] 的块数组。 */
+  content: string | readonly AiContentPart[];
 }
 export interface AiRequest {
   system: string;
   messages: AiTextMessage[];
 }
+/** 一次请求最多几张图 / 单张 base64 最长多少字符（约 4.5 MB 原图） */
+export const MAX_IMAGE_PARTS = 2;
+export const MAX_IMAGE_DATA_CHARS = 6_000_000;
 export type AiTransportEvent = { text?: string; refusal?: boolean };
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -67,6 +83,38 @@ export function isolatedFetch(settings: Readonly<StandaloneAiSettings>, fetcher:
   };
 }
 
+/** 请求里的消息 → OpenAI Chat Completions 的消息（带图时换成 image_url + data URL） */
+function openAiMessages(request: AiRequest): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const converted = request.messages.map((message) => {
+    if (typeof message.content === 'string') return { role: message.role, content: message.content };
+    return {
+      role: message.role,
+      content: message.content.map((part) =>
+        part.type === 'text'
+          ? { type: 'text', text: part.text }
+          : { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } },
+      ),
+    };
+  });
+  return converted as OpenAI.Chat.Completions.ChatCompletionMessageParam[];
+}
+
+/** 请求里的消息 → Anthropic Messages 的消息（带图时换成 base64 source） */
+function anthropicMessages(request: AiRequest): Anthropic.Messages.MessageParam[] {
+  const converted = request.messages.map((message) => {
+    if (typeof message.content === 'string') return { role: message.role, content: message.content };
+    return {
+      role: message.role,
+      content: message.content.map((part) =>
+        part.type === 'text'
+          ? { type: 'text', text: part.text }
+          : { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } },
+      ),
+    };
+  });
+  return converted as Anthropic.Messages.MessageParam[];
+}
+
 export async function* sdkTextStream(
   settings: Readonly<StandaloneAiSettings>,
   request: AiRequest,
@@ -86,7 +134,7 @@ export async function* sdkTextStream(
     const client = new OpenAI({ ...shared, organization: null, project: null, webhookSecret: null });
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
       ...(request.system ? [{ role: 'system' as const, content: request.system }] : []),
-      ...request.messages,
+      ...openAiMessages(request),
     ];
     const stream = await client.chat.completions.create(
       { model: settings.model, messages, stream: true, max_tokens: settings.maxTokens, n: 1 },
@@ -107,7 +155,7 @@ export async function* sdkTextStream(
     model: settings.model,
     max_tokens: settings.maxTokens,
     system: request.system,
-    messages: request.messages,
+    messages: anthropicMessages(request),
     stream: true as const,
     ...(opus ? { thinking: { type: 'adaptive' as const }, output_config: { effort: 'low' as const } } : {}),
   };

@@ -15,6 +15,8 @@ import {
   normalizeBroadcastText,
 } from '../broadcast.ts';
 import type { PetLeafName, PollState, PollStateStore, SectionName } from '../state.ts';
+import { createSayBubbleStore } from './say-bubble.ts';
+import type { TraceStore } from './trace.ts';
 
 /** 说话结果：ok 或**带具体原因**的失败（调用方据此决定 HTTP 状态与文案，不用自己再猜）。 */
 export type SayOutcome = { ok: true } | { ok: false; reason: string; message: string };
@@ -65,10 +67,15 @@ export interface PetCoreDeps {
   memeDirsFor(entry: string): string[];
   /** 可选门禁：返回非 null 表示拦下（原因原样回给调用方） */
   gate?(context: SayGateContext): SayOutcome | null;
+  /** 可选 trace：只记气泡写入路径，不改变行为 */
+  trace?: TraceStore;
 }
 
 export interface PetCoreRuntime {
   say(input: SayInput, params?: URLSearchParams): SayOutcome;
+  /** 主气泡底层写者：host 策略层 / 服务层共用；path 只用于 trace 标签 */
+  writeSay(petId: string, data: Record<string, unknown>, path?: string): void;
+  clearSay(petId: string, path?: string): void;
   /**
    * 歌词气泡（独立于 say 的旁挂叶子 `pets.<id>.lyric`）。
    *
@@ -85,6 +92,11 @@ export interface PetCoreRuntime {
 }
 
 export function createPetCoreRuntime(deps: PetCoreDeps): PetCoreRuntime {
+  const sayBubble = createSayBubbleStore({
+    writePet: (petId, leaf, data) => deps.state.writePet(petId, leaf, data),
+    ...(deps.trace === undefined ? {} : { trace: deps.trace }),
+  });
+
   return {
     say(input, params = new URLSearchParams()) {
       // 判定不需要配置的先短路：别为一个必然失败的请求去碰磁盘
@@ -120,12 +132,16 @@ export function createPetCoreRuntime(deps: PetCoreDeps): PetCoreRuntime {
             : decision.image !== undefined
               ? { image: decision.image }
               : {};
-        deps.state.writePet(decision.petId, 'say', {
-          text: decision.text,
-          ...pic,
-          duration: decision.duration,
-          anim: decision.anim,
-        });
+        sayBubble.write(
+          decision.petId,
+          {
+            text: decision.text,
+            ...pic,
+            duration: decision.duration,
+            anim: decision.anim,
+          },
+          'core.broadcast',
+        );
         return { ok: true };
       } catch (error) {
         // 配置读取失败等（安装损坏）→ 显式失败，不静默
@@ -135,6 +151,14 @@ export function createPetCoreRuntime(deps: PetCoreDeps): PetCoreRuntime {
           message: error instanceof Error ? error.message : String(error),
         };
       }
+    },
+
+    writeSay(petId, data, path = 'core.write') {
+      sayBubble.write(petId, data, path);
+    },
+
+    clearSay(petId, path = 'core.clear') {
+      sayBubble.clear(petId, path);
     },
 
     lyric(input, params = new URLSearchParams()) {

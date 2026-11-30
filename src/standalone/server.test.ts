@@ -13,7 +13,9 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { RegisteredRoute, StandaloneLogger } from './context.ts';
 import { createRequestListener, listenStandaloneServer, PortBusyError } from './server.ts';
 import { createRequestSecurity } from './request-security.ts';
+import { MAX_SETTINGS_BYTES } from './request-body.ts';
 import type { ProfileService } from './ai-profiles.ts';
+import type { EarTools } from './ear-tools.ts';
 const security = createRequestSecurity();
 
 /** 静默日志器（测试只断言行为） */
@@ -290,6 +292,44 @@ describe('listenStandaloneServer —— 端口与关闭', () => {
   });
 });
 
+test('听写工具路由：麦克风、模型扫描、试听都要令牌，并如实转发参数', async () => {
+  const calls: Array<{ root?: string; seconds?: number }> = [];
+  const tools: EarTools = {
+    async listAudioInputs() { return [{ id: '麦克风 (K3)', name: '麦克风 (K3)' }]; },
+    async listModels(root?: string) {
+      calls.push({ root });
+      return { root: root || 'D:/default', models: [{ name: 'whisper-small', path: 'D:/default/whisper-small' }] };
+    },
+    async testAsr(seconds: number) {
+      calls.push({ seconds });
+      return { text: '听清了', ms: 12, audioBase64: 'AAA' };
+    },
+  };
+  const server = await listenStandaloneServer({ routes: [], logger: silent, security, earTools: tools, port: 0 });
+  const base = 'http://127.0.0.1:' + String(server.port);
+  const headers = { 'X-DSH-Pet-Token': security.token };
+  try {
+    const devices = await fetch(base + '/standalone-pet/audio-inputs', { headers });
+    assert.equal(devices.status, 200);
+    assert.deepEqual(await devices.json(), { devices: [{ id: '麦克风 (K3)', name: '麦克风 (K3)' }] });
+
+    const models = await fetch(base + '/standalone-pet/asr-models?root=' + encodeURIComponent('D:/models'), { headers });
+    assert.equal(models.status, 200);
+    assert.deepEqual(await models.json(), { root: 'D:/models', models: [{ name: 'whisper-small', path: 'D:/default/whisper-small' }] });
+
+    const testRes = await fetch(base + '/standalone-pet/asr-test', {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ seconds: 2 }),
+    });
+    assert.equal(testRes.status, 200);
+    assert.deepEqual(await testRes.json(), { ok: true, text: '听清了', ms: 12, audioBase64: 'AAA' });
+    assert.deepEqual(calls, [{ root: 'D:/models' }, { seconds: 2 }]);
+  } finally {
+    await server.close();
+  }
+});
+
 describe('HTTP boundary protects every route and settings', () => {
   test('blocks attacks, paid GET, unauthenticated reads and legacy wildcard CORS', async () => {
     let calls = 0;
@@ -373,7 +413,9 @@ describe('HTTP boundary protects every route and settings', () => {
       const headers = { 'X-DSH-Pet-Token': security.token, 'Content-Type': 'application/json' };
       const shell = await fetch(base + '/standalone-ai/');
       assert.equal(shell.status, 200);
-      assert.match(shell.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+      const csp = shell.headers.get('content-security-policy') ?? '';
+      assert.match(csp, /default-src 'none'/);
+      assert.match(csp, /media-src 'self' data:/);
       assert.doesNotMatch(await shell.text(), new RegExp(security.token));
       assert.equal((await fetch(base + '/standalone-ai/settings')).status, 403);
       const read = await fetch(base + '/standalone-ai/settings', { headers });
@@ -387,7 +429,7 @@ describe('HTTP boundary protects every route and settings', () => {
           await fetch(base + '/standalone-ai/settings', {
             method: 'POST',
             headers,
-            body: JSON.stringify({ model: 'x'.repeat(17000) }),
+            body: JSON.stringify({ model: 'x'.repeat(MAX_SETTINGS_BYTES) }),
           })
         ).status,
         413,

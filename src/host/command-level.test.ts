@@ -12,7 +12,18 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const here = import.meta.dirname;
-const indexCode = readFileSync(join(here, 'index.ts'), 'utf8').split('\r\n').join('\n');
+// 11-26 第 10 步：/say-loud 那条「说一句」搬去 routes/voice.ts，四处入口要两处一起数
+const indexCode =
+  readFileSync(join(here, 'index.ts'), 'utf8').split('\r\n').join('\n') +
+  readFileSync(join(here, 'routes', 'voice.ts'), 'utf8').split('\r\n').join('\n') +
+  // 第 13 步：/look 的「看一眼」搬去 routes/eyes.ts
+  readFileSync(join(here, 'routes', 'eyes.ts'), 'utf8').split('\r\n').join('\n') +
+  // 第 16 步：/menu/* 三条搬去 routes/menu.ts
+  readFileSync(join(here, 'routes', 'menu.ts'), 'utf8').split('\r\n').join('\n') +
+  // 第 17 步：/ear 的「听一句」搬去 routes/live.ts
+  readFileSync(join(here, 'routes', 'live.ts'), 'utf8').split('\r\n').join('\n') +
+  // 第 24 步：右键菜单的动作分发（含「看一眼」那一条）搬去 menu/actions.ts
+  readFileSync(join(here, 'menu', 'actions.ts'), 'utf8').split('\r\n').join('\n');
 const senseCode = readFileSync(join(here, 'pipeline', 'sense.ts'), 'utf8');
 
 test('command 是 4 级，来源里有 hotkey', () => {
@@ -32,8 +43,10 @@ test('noteCommand 发 command 事件，且只掐屏幕想', () => {
 });
 
 test('四个手动入口都埋了点（菜单项 / 看一眼 / 说一句 / 听一句）', () => {
-  assert.equal(indexCode.split('noteCommand(').length - 1, 4, '正好四处调用');
+  // 只数「带来源参数的调用」——接线代码里 `noteCommand(source, text) => noteCommand(source, text)`
+  // 那种转发不是入口，按裸 `noteCommand(` 数会把适配器也算进去。
   const calls = [...indexCode.matchAll(/noteCommand\('(menu|hotkey|bridge)'/gu)].map((m) => m[1]);
+  assert.equal(calls.length, 4, '正好四处调用');
   assert.equal(calls.filter((x) => x === 'menu').length, 1, '菜单项');
   assert.equal(calls.filter((x) => x === 'hotkey').length, 2, '看一眼 + 听一句');
   assert.equal(calls.filter((x) => x === 'bridge').length, 1, '桥/听.py 说一句');

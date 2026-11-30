@@ -15,6 +15,8 @@ import test from 'node:test';
 
 const here = import.meta.dirname;
 const indexCode = readFileSync(join(here, 'index.ts'), 'utf8').split('\r\n').join('\n');
+/** /v1 门面搬去 routes/v1.ts（模块化第 22 步）后，describe 的形状断言要两边一起看 */
+const v1Code = readFileSync(join(here, 'routes', 'v1.ts'), 'utf8').split('\r\n').join('\n');
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -44,7 +46,7 @@ test('接线表：3 个输入 / 2 个想 / 5 个输出，各注册一次', () =>
 
 test('接线表：三条输入都真的在产事件（不许注册了却没人用）', () => {
   // 耳朵那条要先把事件留个引用（`heard.level` 后面还要用），所以分开写
-  assert.match(indexCode, /const heard = earEvent\(text\);/u, '耳朵没用上');
+  assert.match(indexCode, /const heard = earEvent\(line\);/u, '耳朵没用上');
   assert.match(indexCode, /registry\.emitSense\(heard\);/u, '耳朵事件没进接线表');
   assert.match(indexCode, /registry\.emitSense\(manualEvent\(/u, '手动没用上');
   assert.match(indexCode, /registry\.emitSense\(visionEvent\(/u, '眼睛没用上');
@@ -79,8 +81,10 @@ test('接线表：每个 sink 一个文件、一个 *_SINK，且写了 entry', (
 });
 
 test('/v1/describe 报的是注册表本身，不是另抄一份', () => {
-  const at = indexCode.indexOf("if (rest === 'describe')");
+  const at = v1Code.indexOf("if (rest === 'describe')");
   assert.ok(at > 0, '没有 /v1/describe');
-  const body = indexCode.slice(at, at + 260);
-  assert.match(body, /data: registry\.describe\(\)/u);
+  const body = v1Code.slice(at, at + 260);
+  // 门面只转发，读注册表的那一句在宿主接线里
+  assert.match(body, /data: deps\.describe\(\)/u);
+  assert.match(indexCode, /describe: \(\) => registry\.describe\(\),/u);
 });

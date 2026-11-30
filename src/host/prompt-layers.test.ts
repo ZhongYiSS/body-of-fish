@@ -105,9 +105,16 @@ test('说一句：带记忆块，但不和 sayOncePrompt 重复喂卷', () => {
   assert.ok(region.includes("sayOncePrompt({ nowMs, summary: '', recent: [], recentSaid: recentSays })"), 'sayOncePrompt 还在喂卷，会和记忆块重复');
   // ③ 人设、规矩、缘由、这轮为什么开口 一样不许少
   assert.ok(region.includes('petSystemPrompt(found)'), '说一句漏了人设');
-  assert.ok(region.includes('STYLE_RULES'), '说一句漏了说话规矩');
+  assert.ok(region.includes('composeSaySystem('), '说一句没走上下文编译器');
   assert.ok(region.includes("reasonBlock({ kind: 'say'"), '说一句漏了缘由块');
   assert.ok(region.includes('contextBlock(live.line)'), '说一句漏了「他这会儿」');
+});
+
+test('陪伴 / 一眼看 / 说一句都走 mind/context，不再在 index 里手拼现场块', () => {
+  assert.ok(code.includes('composeCompanionSystem({'), '陪伴没走上下文编译器');
+  assert.ok(code.includes('composeLookSystem({'), '一眼看没走上下文编译器');
+  assert.ok(code.includes('composeSaySystem({'), '说一句没走上下文编译器');
+  assert.ok(!code.includes('const contextBlock ='), 'index 里还留着旧的现场块拼装');
 });
 
 test('请求头只挂在 gatewayFor 上，且只在 baseUrl 对得上时才带', () => {

@@ -96,9 +96,7 @@
 import {
   appendFileSync,
   cpSync,
-  createReadStream,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   realpathSync,
@@ -112,7 +110,6 @@ import {
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, mkdir, writeFile, appendFile, readdir, stat, unlink } from 'node:fs/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,13 +118,21 @@ import { dataDirIn } from './data-dir';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import { listBalanceProviders, queryBalance, registerBalanceProvider } from './balance/index';
 import { automaticWhisperSchedule } from './whisper-policy';
-import { generateChat, generateChatViaGateway, type ChatMemoryMessage } from './chat';
+import { generateChat, generateChatViaGateway, type ChatGenerateResult, type ChatImagePart, type ChatMemoryMessage } from './chat';
+import { buildSelfCheck, type SelfCheckItem } from './self-check';
 import { audioDurationMs } from './core/audio-duration';
 import { createModelGateway, type SessionChat } from './core/create-model-gateway';
-import { handoffText, imageHandoffText } from './core/bridge-handoff';
+import { imageHandoffText } from './core/bridge-handoff';
+import { bridgeHandoff as bridgeHandoffToDsh } from './bridge/handoff';
+import { installBridgeToDsh as installBridgeToPlugin } from './bridge/install';
+import { publishWhisper as publishWhisperToSay, type WhisperPet, type WhisperResult } from './whisper/publish';
+import { createCardStore } from './memory/cards';
+import { chatWithPet as mindChat, type ChatOutcome, type ChatPeer } from './mind/chat';
+import { decideLookHold } from './look-hold';
 import { fillRemoteBackends, parseModelConfig, toConfigSection } from './core/model-config';
 import { configuredModel } from './model-selection';
-import { applyMemePool, limitPool, pickMeme, readMemePool } from './memes';
+import { applyMemePool, limitPool, pickMeme, readMemePool, type MemeEntry } from './memes';
+import type { Level } from './pipeline/types';
 import { createWhisperPoolCache, pickFromWhisperPool, readWhisperPool } from './whisper-pool';
 import { decideBubbleClear } from './broadcast';
 import { decideAnim } from './anim';
@@ -154,6 +159,30 @@ import {
 import { decidePosition, decideThrow, positionLeafData } from './motion-cue';
 import { parsePlaybackPath, parseWaitQuery, PlaybackStore } from './playback';
 import { PoseStore, normalizePoseInput } from './pose';
+import type { RouteResult } from './routes/types';
+import { handleMotionRoutes, type MotionRouteDeps } from './routes/motion';
+import { handleSayRoutes, type SayRouteDeps } from './routes/say';
+import { handleVoiceRoutes, type VoiceRouteDeps } from './routes/voice';
+import { handleChatRoutes, type ChatRouteDeps } from './routes/chat';
+import { handlePetRoutes, type PetRouteDeps } from './routes/pet';
+import { handleV1Rest, type V1RouteDeps } from './routes/v1';
+import { createRouteDispatch } from './routes/dispatch';
+import { createPetRouteHandler } from './routes/http';
+import { handleMediaRoutes, type MediaRouteDeps } from './routes/media';
+import { handlePlaybackRoutes, type PlaybackRouteDeps } from './routes/playback';
+import { handleWindowRoutes, type WindowEntry, type WindowRouteDeps } from './routes/window';
+import * as tweaks from './menu/tweaks';
+import * as menu from './menu/actions';
+import type { MenuActionDeps } from './menu/actions';
+import type { TweakDeps } from './menu/tweaks';
+import { handleLiveRoutes, type LiveRouteDeps } from './routes/live';
+import { handleSelfCheckRoute, type SelfCheckRouteDeps } from './routes/self-check';
+import { handleMenuRoutes, type MenuRouteDeps } from './routes/menu';
+import { handleStatusRoutes, type StatusRouteDeps } from './routes/status';
+import { handleLookRoute, type LookRouteDeps } from './routes/eyes';
+import { handleServicesRoutes, type ServicesRouteDeps } from './routes/services';
+import { clipForVoice, handleSummarizeRoute, type SummarizeDeps } from './summarize';
+import { handleConfigRoutes, type ConfigRouteDeps } from './routes/config';
 import { SURFACE_TEXT, displayCovers, normalizeSurface, type Surface } from './surface';
 import {
   invalidateConfigCache,
@@ -173,16 +202,12 @@ import {
 } from './config';
 import { createMemoryStore, type MemoryStore } from './core/memory-store';
 import {
-  GOAL_UPDATE_TOOL,
   HOST_WORK_STATUS_STATES,
   TASK_TEXT_MAX,
-  reduceWorkStatus,
-  currentTaskFromTodo,
-  goalUpdateAction,
   WorkStatusStore,
   type HostWorkStatusState,
-  type WorkStatusTurnContext,
 } from './work-status';
+import { createWorkStatusWatcher } from './core/work-status-wire';
 import {
   agentErrorFrame,
   hasBlockingActivity,
@@ -194,12 +219,29 @@ import {
   type HostNotifyFrame,
 } from './notify-events';
 import { createPetCoreRuntime, type SayOutcome } from './core/create-pet-core';
+import { createTraceStore } from './core/trace';
+import { createFeatureHost } from './features/registry';
+import { createFeatureSettingsStore } from './features/settings-store';
+import { builtinFeatures } from './features';
+import { createSayBubble } from './say/bubble';
 import { createChatter } from './chatter';
-import { createCompanion, DEFAULT_INTERVAL_MS, type CompanionHandle } from './companion';
+import { createCompanion, type CompanionHandle } from './companion';
+import { createCompanionRunner, type CompanionCreateContext } from './companion/run';
+import { createCompanionFactory } from './companion/wire';
+import { createMenuRefresh } from './menu/refresh';
+import { createMenuPoller } from './menu/poll';
+import { createBootTimers } from './core/boot';
+import { createWatchGate } from './watch/gate';
+import { createEarlySpeak } from './watch/stream';
+import { createWatchMemo } from './watch/memo';
+import { createWatchFrame } from './watch/frame';
+import { createHelperLauncher } from './desktop/launch';
 import { createScreenCapture } from './companion-host';
-import { resolvedFfmpeg } from './capture';
+import { resolvedFfmpeg, captureStats } from './capture';
+import { createSenseSensor } from './see/sensor';
+import { createFfmpegSenseDriver } from './see/source';
+import { createSenseWatch } from './watch/sense';
 import {
-  createWatchMode,
   normalizeTuning,
   WATCH_FALLBACK_MS as WATCH_FALLBACK_MS_SHARED,
   WATCH_MIN_GAP_MS as WATCH_MIN_GAP_MS_SHARED,
@@ -228,6 +270,15 @@ import {
 import { listWindows, readForeground, type ForegroundInfo } from './idle';
 import { composeGrid, GRID_FRAMES, removeQuietly } from './grid';
 import { DETAIL_STOCK, WATCH_STOCK, freshTemplate } from './legacy-prompts';
+import { companionLookPrompt } from './mind/prompts';
+import { chatHandoffText, chatQuestion, chatSystem, searchFollowSystem } from './mind/chat-prompt';
+import {
+  composeCompanionSystem,
+  composeLookSystem,
+  composeSaySystem,
+  contextBlock,
+} from './mind/context';
+import { createSpeakAbout, type SpeakAboutPet } from './see/wire';
 import { contextLine, pushTimeline, readLiveContext, type TimelineEntry } from './screen-context';
 import { normalizeWatchMode, pageName, pickWindow, targetLine, type WatchMode, type WindowInfo } from './screen-target';
 import { searchWeb, wikiLine, type SearchProvider } from './web-search';
@@ -238,21 +289,15 @@ import { pruneDir } from './retention';
 import { dataLayout, migrateLayoutSync } from './layout';
 import { readTailLines } from './log-tail';
 import { looksLikeEcho } from './memory-echo';
-import { createVoicePlayer } from './core/voice-player';
-import { playbackWatchdogMs, systemPlayerCommand } from './core/sound-player';
+import { refreshBalance as refreshBalanceImpl, type BalanceDeps } from './balance/refresh';
+import { createPlayback } from './voice/playback';
+import { createLateBubble } from './voice/late';
 import { createLyricAgent } from './lyric-agent';
-import {
-  admitSpeak,
-  expirePending,
-  pickNext,
-  playGuardMs,
-  SYNTH_GUARD_MS,
-  type SpeakJob,
-  type SpeakPriority,
-} from './core/speak-center';
+import { playGuardMs, SYNTH_GUARD_MS, type SpeakPriority } from './core/speak-center';
 import { applyVoicePick, nextVoicePick, pickOf, voicePickWord, type VoicePick } from './core/voice-presets';
-import { MEMORY_USAGE_RULES, STYLE_RULES } from './pipeline/style';
+import { MEMORY_USAGE_RULES } from './pipeline/style';
 import { reasonBlock } from './pipeline/reason';
+import { modelSeesImages, screenImageBlock, screenImageDataBlock } from './screen-image';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
 import { createRegistry } from './pipeline/registry';
 import { EAR_SOURCE, earEvent } from './sources/ear';
@@ -261,6 +306,13 @@ import { VISION_SOURCE, visionEvent } from './sources/vision';
 import { CHAT_MIND } from './minds/chat';
 import { SCREEN_MIND } from './minds/screen';
 import { MOUTH_SINK } from './sinks/mouth';
+import { createSpeakCarry } from './say/carry';
+import { createSpeakCenter, type SpeakSpec } from './say/center';
+import { createSynthCache } from './say/synth';
+import { createSpeakLoop } from './say/loop';
+import { runLook } from './see/look';
+import { createLookHold } from './see/hold';
+import { companionLook } from './see/companion-look';
 import { BUBBLE_SINK } from './sinks/bubble';
 import { HINT_SINK } from './sinks/hint';
 import { ANIM_SINK } from './sinks/anim';
@@ -354,28 +406,6 @@ const MEME_TAIL_DELAY_MS = 1000;
 const SAY_GAP_MS = 500;
 
 /**
- * 陪伴模式「看一眼」之后交给聊天模型的那句话。
- *
- * 为什么不让模型直接看识图结果：鉴图模型给的是**客观描述**（「屏幕上是一个代码编辑器，
- * 左侧有文件树……」），原样念出来就是机械回话。哥哥要的是本鱼的口气，所以这里把描述
- * 当成"你刚才瞟到的东西"，让它按人设说一句自己的话。
- *
- * 三个约束都来自实测：
- * - **别复述画面**：否则又绕回"屏幕上有……"；
- * - **限长**：气泡一行放不下，且这句话还要念出来（合成越短越快）；用「20 字以内」这个
- *   人话口径，而不是硬截断（截断会切在词中间）；
- * - **不要括号舞台提示**：模型爱写「（笑）」这种，念出来会很怪。
- */
-function companionLookPrompt(description: string): string {
-  return (
-    '（你刚瞟了一眼哥哥的屏幕，看到的是：' +
-    description +
-    '）现在用你自己的语气说一句，就当随口一提。' +
-    '要求：别复述画面细节，不要说"屏幕上"；20 字以内，一句话，不要括号里的舞台提示。'
-  );
-}
-
-/**
  * 模型配置里那一项现在是「关 / 本地 / 云」里的哪一个。
  *
  * 三处要用它：状态气泡、右键菜单的「嗓子 / 眼睛」显示、以及点击后的循环切换。
@@ -442,39 +472,6 @@ function resolveExisting(root: string, rel: string): string | undefined {
   return candidate && existsSync(candidate) ? candidate : undefined;
 }
 
-/**
- * 流式返回一个文件（带 Content-Type / 长度 / 缓存头）。
- *
- * Content-Length 必须取自**正在读的那个 fd**（open 事件里 fstat），不能先 stat 再另开流：用户往
- * $DSH_HOME/dsh-pet/main-animation/webm/ 复制或同名覆盖素材时，stat 与真正开始读之间文件会被截断/
- * 改写，一旦实际字节数少于声明的长度，这个响应就**永远不结束、也不报错**（浏览器表现为 stalled、
- * 视频 loadeddata 永不触发且无 error）——正是 issue #62 现场"数据断供"的一种成因。同一个 fd 的
- * fstat 拿到的大小与随后读出的字节天然一致。
- */
-function sendFile(res: ServerResponse, file: string, contentType: string): void {
-  const stream = createReadStream(file);
-  stream.once('open', (fd) => {
-    if (res.destroyed || res.writableEnded) {
-      stream.destroy(); // 客户端在开流前就放弃了
-      return;
-    }
-    try {
-      res.writeHead(200, {
-        'content-type': contentType,
-        'content-length': fstatSync(fd).size,
-        'cache-control': 'public, max-age=3600',
-      });
-    } catch {
-      // 极端情况下 fstat 拿不到：不发长度头，交给 Node 用 chunked 收尾（长度天然一致，只是没声明）
-      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'public, max-age=3600' });
-    }
-    stream.pipe(res);
-  });
-  // 读失败（文件被删/权限/被占用）：直接断连，让客户端立刻看到失败，而不是无限等待
-  stream.on('error', () => res.destroy());
-  // 客户端提前断开（快速切动画时高频发生）→ 停读，别把整个文件读完
-  res.on('close', () => stream.destroy());
-}
 
 // 配置的读取/校验/合并/保存全部收敛在 ./config（readAllConfig / saveUserConfig，host 自包含实现，
 // 不 import src/shared —— DSH 单文件加载约束）。本文件不再保留任何配置逻辑，只消费成品返回值。
@@ -482,40 +479,8 @@ function sendFile(res: ServerResponse, file: string, contentType: string): void 
 /** 该宠物是否参与桌面模式（Electron 透明窗） */
 const isDesktopVisible = (display: unknown): boolean => display === 'desktop' || display === 'both';
 
-/** 发送 JSON 响应（headers 可选：如 no-cache 触发计数） */
-function sendJson(res: ServerResponse, status: number, obj: unknown, headers: Record<string, string> = {}): void {
-  const body = JSON.stringify(obj);
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
-    ...headers,
-  });
-  res.end(body);
-}
 
-/** 发送纯文本响应（素材 404/400 等显式错误文案） */
-function sendText(res: ServerResponse, status: number, body: string): void {
-  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
-  res.end(body);
-}
 
-/** 单次业务路由的应答（WebServer 注册与桌面 Helper 管道共用的同一契约；消费方各自落盘） */
-type RouteResult =
-  | { kind: 'json'; status: number; obj: unknown; headers?: Record<string, string> }
-  | { kind: 'text'; status: number; body: string }
-  | { kind: 'file'; file: string; contentType: string }
-  /** 无需应答：调用方在挂起等待期间已断开（见 /playback 的等待分支）——消费方直接收尾，不写 */
-  | { kind: 'none' };
-
-/** 收集请求体（文本） */
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve2, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', () => resolve2(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
-  });
-}
 
 // ---------------------------------------------------------------------------
 // 额外宠物（pet pack）说明：校验/扫描已收敛到 ./config（readAllConfig 内部逐字段合并），
@@ -541,85 +506,13 @@ export function apply(ctx: any): void {
    */
   const screensDir = join(userRoot, 'memory', 'screens');
 
-  /**
-   * 把安装包里带的桥插件装进 DSH（哥哥 11-02 方案 A：包里带插件 + 一键装）。
-   *
-   * 源目录：打包后 = `<安装目录>/resources/bridge-plugin`（electron-builder 的 extraResources）；
-   * 开发态没有安装目录时退回仓库里的 `packaging/bridge-plugin`。
-   * 目标：`~/.dsh/plugins/body-of-fish-bridge`，并在 `~/.dsh/profiles/desktop/package.json`
-   * 里补 `link:` 依赖 + `dsh.profile.bundles`（DSH 下次启动才加载）。
-   *
-   * 幂等：目录已存在就覆盖拷（插件很小）；profile 里已有同名项就跳过。
-   */
-  const installBridgeToDsh = async (): Promise<{ ok: boolean; message: string }> => {
-    const resourcesPath = (process as { resourcesPath?: string }).resourcesPath ?? '';
-    const candidates = [
-      resourcesPath !== '' ? join(resourcesPath, 'bridge-plugin') : '',
-      join(process.cwd(), 'packaging', 'bridge-plugin'),
-    ].filter((path) => path !== '');
-    const source = candidates.find((path) => existsSync(join(path, 'package.json')));
-    if (source === undefined) return { ok: false, message: '安装包里没带桥插件（请用 0.4.0 的安装包装）' };
-    const target = join(dshHome, 'plugins', 'body-of-fish-bridge');
-    const linkDir = join(dshHome, 'profiles', 'desktop', 'node_modules', 'body-of-fish-bridge');
-    /**
-     * DSH 解析 bundle 走 Node 解析：profile 的 node_modules 里没有同名链接时，包会被静默
-     * skipped（插件页显示「未安装」）——0.4.0 就是只写了 link: 依赖没建链接。装完必须补，
-     * 且幂等：已存在且指向对就跳过，指向错先删再建，真实目录挡路报冲突不删。
-     */
-    const ensureBundleLink = (): 'created' | 'kept' | 'fixed' | 'conflict' | 'failed' => {
-      let stat;
-      try {
-        stat = lstatSync(linkDir);
-      } catch {
-        try {
-          mkdirSync(join(dshHome, 'profiles', 'desktop', 'node_modules'), { recursive: true });
-          symlinkSync(target, linkDir, 'junction');
-          return 'created';
-        } catch {
-          return 'failed';
-        }
-      }
-      if (!stat.isSymbolicLink()) return 'conflict';
-      try {
-        if (realpathSync(linkDir).toLowerCase() === realpathSync(target).toLowerCase()) return 'kept';
-        unlinkSync(linkDir);
-        symlinkSync(target, linkDir, 'junction');
-        return 'fixed';
-      } catch {
-        return 'failed';
-      }
-    };
-    try {
-      mkdirSync(target, { recursive: true });
-      cpSync(source, target, { recursive: true, force: true });
-      const profileFile = join(dshHome, 'profiles', 'desktop', 'package.json');
-      if (existsSync(profileFile)) {
-        const raw = JSON.parse(readFileSync(profileFile, 'utf8')) as {
-          dependencies?: Record<string, string>;
-          dsh?: { profile?: { bundles?: string[] } };
-        };
-        const deps = raw.dependencies ?? {};
-        deps['body-of-fish-bridge'] = `link:${target.replace(/\\/g, '/')}`;
-        raw.dependencies = deps;
-        const profile = raw.dsh?.profile ?? {};
-        const bundles = Array.isArray(profile.bundles) ? profile.bundles : [];
-        if (!bundles.includes('body-of-fish-bridge')) bundles.push('body-of-fish-bridge');
-        profile.bundles = bundles;
-        raw.dsh = { ...(raw.dsh ?? {}), profile };
-        writeFileSync(profileFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
-      }
-      const link = ensureBundleLink();
-      if (link === 'failed') {
-        return { ok: true, message: '桥插件装进 DSH 了，但 node_modules 链接没建成：重启 DSH 后插件页可能仍显示「未安装」，需要手动补链接' };
-      }
-      if (link === 'conflict') {
-        return { ok: true, message: '桥插件装进 DSH 了，但 node_modules 里已有同名真实目录挡着：插件页可能仍显示「未安装」，请先清掉它' };
-      }
-      return { ok: true, message: '桥插件装进 DSH 了（已建链接）：重启 DSH 后生效' };
-    } catch (error) {
-      return { ok: false, message: `装插件失败：${error instanceof Error ? error.message : String(error)}` };
-    }
-  };
+  /** 装桥插件进 DSH（实现与坑都在 ./bridge/install 的文件头）：源目录、profile 补丁、junction 都由它管 */
+  const installBridgeToDsh = async (): Promise<{ ok: boolean; message: string }> =>
+    installBridgeToPlugin({
+      resourcesPath: (process as { resourcesPath?: string }).resourcesPath,
+      cwd: process.cwd(),
+      dshHome,
+    });
 
   // 用户主配置（可编辑层）与文件宠物目录；配置读取/合并统一走 readAllConfig（./config）。
   // 主配置是 **JSONC**（main-config.jsonc）——与包内默认 config.jsonc 同名同格式：
@@ -657,20 +550,69 @@ export function apply(ctx: any): void {
    *
    * 返回 true = 已经交给会话（调用方到此为止，别自己说）；false = 没接入 / 投递失败，照旧本地处理。
    */
-  const bridgeHandoff = async (kind: 'look' | 'watch', detail: string): Promise<boolean> => {
-    const text = handoffText(kind, detail);
-    if (text === '') return false;
-    try {
-      const bridge = await refreshDshBridge();
-      // 桥读不到时按最后一次的意愿走（DSH 刚关的那一下别把话吞了）
-      const wanted = bridge.enabled || (!bridge.available && dshBridgeWanted);
-      if (!wanted || dshBridgeUrl === '') return false;
-      return await sayToDsh(dshBridgeUrl, text);
-    } catch (error) {
-      debugTrace('[bridge] 交给会话失败：' + (error instanceof Error ? error.message : String(error)));
-      return false;
-    }
+  const bridgeHandoff = async (
+    kind: 'look' | 'watch',
+    detail: string,
+    shot?: string,
+  ): Promise<boolean> =>
+    bridgeHandoffToDsh(
+      {
+        refresh: refreshDshBridge,
+        url: () => dshBridgeUrl,
+        wanted: () => dshBridgeWanted,
+        say: sayToDsh,
+        debug: debugTrace,
+      },
+      kind,
+      detail,
+      shot,
+    );
+  /**
+   * 【汐儿 · 11-25 m00937】「按住等一句话」的总开关：配置顶层 `look.holdForSpeech`，默认开。
+   * 关掉 = 看一眼照老样子，看完立刻只投描述，不占着图等。
+   */
+  const lookHoldEnabled = (): boolean => {
+    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+    const look = conf.look;
+    if (look === null || typeof look !== 'object' || Array.isArray(look)) return true;
+    const value = (look as Record<string, unknown>).holdForSpeech;
+    return typeof value === 'boolean' ? value : true;
   };
+  /**
+   * 【汐儿 · 11-25 任务 5】「真发图」开关：配置顶层 `look.sendImage`，默认关。
+   * 开着也还要模型声明能看图才真发（见 screen-image.ts 的 modelSeesImages）；
+   * 不声明 = 只发描述，跟老样子一样。
+   */
+  const lookSendImageEnabled = (): boolean => {
+    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+    const look = conf.look;
+    if (look === null || typeof look !== 'object' || Array.isArray(look)) return false;
+    return (look as Record<string, unknown>).sendImage === true;
+  };
+  /**
+   * 【11-26 任务 5 合并】「看图直接用对话模型」开关：配置顶层 `look.visionWithChat`，默认关。
+   * 开着 = 看一眼不再单独跑识图那一路，直接把截图交给对话模型（一次调用、一份钱）；
+   * 关着 = 老的「识图出描述 → 对话模型接话」两段。
+   */
+  const lookVisionWithChat = (): boolean => {
+    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+    const look = conf.look;
+    if (look === null || typeof look !== 'object' || Array.isArray(look)) return false;
+    return (look as Record<string, unknown>).visionWithChat === true;
+  };
+  /**
+   * 「按住这一眼等他说句话」的槽与逻辑搬到 see/hold.ts（第 31 步）：这里只递开关、耳朵相位、留痕口子。
+   * 老名字 holdLookForSpeech / takeHeldLook 留成别名，调用点一个字没改。
+   */
+  const lookHold = createLookHold({
+    enabled: lookHoldEnabled,
+    earPhase: () => earPhaseNow(),
+    note: (line) => debugTrace(line),
+    bubble: (text) => noteBubble(text),
+    log: (line) => noteLog('mind.log', 'look', line),
+  });
+  const takeHeldLook = lookHold.take;
+  const holdLookForSpeech = lookHold.hold;
   /**
    * 会话在右键菜单里的短名：`目录名·id 后 5 位`（例 `AI·8f326d`）。
    *
@@ -1060,6 +1002,22 @@ export function apply(ctx: any): void {
     const obj = (r as { obj?: Record<string, unknown> }).obj ?? {};
     return { ok: false, reason: String(obj.reason ?? 'failed'), message: String(obj.message ?? '') };
   };
+  const trace = createTraceStore();
+  /** 把网关拿到的真实 usage 记一笔；会话后端没有 usage 就什么都不写。 */
+  /** system 提示词只记长度，不记正文（trace 不落用户内容）。 */
+  const notePrompt = (path: string, text: string): void => {
+    trace.record({ kind: 'prompt', path, chars: text.length });
+  };
+  const noteUsage = (path: string, result: ChatGenerateResult | null): void => {
+    if (result === null || !result.ok || result.usage === undefined) return;
+    trace.record({
+      kind: 'model.usage',
+      path,
+      inputTokens: result.usage.input,
+      outputTokens: result.usage.output,
+      totalTokens: result.usage.total,
+    });
+  };
   const core = createPetCoreRuntime({
     state,
     readConfig: () => readAllConfig(configPaths),
@@ -1074,7 +1032,19 @@ export function apply(ctx: any): void {
       const blocked = lockBlocked(petId, params);
       return blocked ? toSayOutcome(blocked) : null;
     },
+    trace,
   });
+  // 可选功能宿主：显式注册，启动时统一拉起，卸载时统一清理。
+  const features = createFeatureHost({
+    trace,
+    say: (petId, text, path) => {
+      core.writeSay(petId, { text }, path);
+    },
+    // 设置和主配置分开存：功能是旁挂叶子，卸掉功能只删这一份文件。
+    settings: createFeatureSettingsStore(join(userRoot, 'features', 'settings.json')),
+  });
+  for (const feature of builtinFeatures) features.register(feature);
+  features.startAll();
   // 【本鱼改造 · 会话后端】把 DSH 的「当前对话模型」包成网关的 session 后端。
   //
   // 为什么非有它不可：网关（core/model-gateway）只认 `session | remote | local` 三种后端，
@@ -1276,31 +1246,41 @@ export function apply(ctx: any): void {
   // 【本鱼改造 · 10-30】旧版在 extras 里靠 HTTP 回环 + 外部脚本（识图.py / 说话.py）；
   // 新版：截屏 → companion.ts 编排 → 气泡/识图/出声全走 services（一份语义两条入口）。
   // 截两次屏是**故意的**：小图算指纹（2304 字节，快且省内存），整图给识图看（能看清字）。
+  // 一双眼睛：1fps 小图采样 + 按需整图。看护和陪伴都从它取画面，
+  // 不再各起一条 12fps 流 / 每次两张 ffmpeg（2026-11-29 S3）。
+  const senseSensor = createSenseSensor({
+    driver: createFfmpegSenseDriver({ ffmpegPath: resolvedFfmpeg() }),
+    dir: layout.lookShots,
+    log: (line) => console.log(line),
+  });
   const screenCapture = createScreenCapture({
     ffmpegPath: resolvedFfmpeg(),
     dir: layout.lookShots,
+    sensor: senseSensor,
   });
-  let companion: CompanionHandle | null = null;
-  /** 陪伴当前实际用的间隔（菜单要据此打 ✓）；跑着时才有意义 */
-  let companionIntervalMs = 0;
   /**
-   * 【汐儿 · 11-19 m30590】配置里那只宠物的陪伴间隔（毫秒）。
+   * 陪伴的开关状态机（第 44 步搬去 ./companion/run）：开哪一档、换档重开、停下清档。
    *
-   * 为什么要有它：`companionIntervalMs` 只在 `startCompanion()` 里赋值、停下就清 0，
-   * 于是「没启动过」时菜单标题只写「看一眼 · 关」，看不到它配的是 20 秒还是 5 分钟
-   * （11-09 m16273 哥哥要求过「关着也要能看见」）。这里是只读兜底，不参与调度。
+   * 句柄怎么造仍是宿主的事（截屏、识图、说人话都在这边接），所以走 `create` 注入——
+   * 那一层才能用假句柄测「换档 / 重复开 / 没模型 / 造失败」，不用起半个身体。
+   * 菜单选的档位会被写回配置（哥哥 11-02 要「切换时间生效」），这段也住进了模块。
    */
-  const configuredCompanionMs = (): number => {
-    const conf = findPetInstance(readAllConfig(configPaths), 'main')?.conf as Record<string, unknown> | undefined;
-    const section = conf?.companion;
-    const n = Number((section as Record<string, unknown> | undefined)?.intervalMs);
-    return Number.isFinite(n) && n > 0 ? n : DEFAULT_INTERVAL_MS;
-  };
-  /**
-   * 开陪伴。`overrideIntervalMs` 来自右键菜单选的档位——**只对本次生效**，不写配置：
-   * 菜单是"临时调一下"的手感，改长期偏好该去设置页；把菜单点击写进配置文件会让
-   * 「点一下试 45 秒」永久改掉用户的默认值，那种副作用不该藏在一次右键里。
-   */
+  const companionRunner = createCompanionRunner({
+    petConf: () =>
+      findPetInstance(readAllConfig(configPaths), 'main')?.conf as Record<string, unknown> | undefined,
+    rememberInterval: (ms) => {
+      updateUserConfig((raw) => {
+        const section =
+          raw.companion !== null && typeof raw.companion === 'object'
+            ? (raw.companion as Record<string, unknown>)
+            : {};
+        raw.companion = { ...section, intervalMs: ms };
+      });
+    },
+    chatReady: () => chatModelReady(),
+    voiceReady: () => servicesProvider('main').voice.available().ready,
+    create: (context) => buildCompanion(context),
+  });
   /**
    * 聊天模型就绪吗（陪伴/看一眼/对话都靠它把画面和想法说成人话）。
    *
@@ -1321,267 +1301,146 @@ export function apply(ctx: any): void {
       Boolean(ctx.agentDefaultModel?.currentSelection?.().model)
     );
   };
-
-  const startCompanion = (overrideIntervalMs?: number): { ok: true } | { ok: false; message: string } => {
-    // 【本鱼 · 11-02】哥哥点「陪伴：1 分钟」还是 45 秒、点了不生效：
-    // 陪伴的间隔在 createCompanion 时定死，已经开着时点别的档位原来直接 return ok。现在——
-    // 1) 真在跑且间隔没变 → 保持原样；2) 换了档位、或自己 idle 停了 → 停掉按新间隔重开。
-    if (companion) {
-      const running = companion.status().running;
-      const wanted =
-        typeof overrideIntervalMs === 'number' && Number.isFinite(overrideIntervalMs) && overrideIntervalMs > 0
-          ? overrideIntervalMs
-          : companionIntervalMs;
-      if (running && wanted === companionIntervalMs) return { ok: true };
-      stopCompanion();
-    }
-    try {
-      const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-      const raw = (conf.companion ?? {}) as Record<string, unknown>;
-      const intervalMs =
-        typeof overrideIntervalMs === 'number' && Number.isFinite(overrideIntervalMs) && overrideIntervalMs > 0
-          ? overrideIntervalMs
-          : typeof raw.intervalMs === 'number'
-            ? raw.intervalMs
-            : undefined;
-      companionIntervalMs = intervalMs ?? DEFAULT_INTERVAL_MS;
-      // 菜单选的档位写回配置：下次点「陪伴」按这个来（哥哥 11-02 要「切换时间生效」）
-      if (
-        typeof overrideIntervalMs === 'number' &&
-        Number.isFinite(overrideIntervalMs) &&
-        overrideIntervalMs > 0
-      ) {
-        updateUserConfig((raw) => {
-          const section =
-            raw.companion !== null && typeof raw.companion === 'object'
-              ? (raw.companion as Record<string, unknown>)
-              : {};
-          raw.companion = { ...section, intervalMs: overrideIntervalMs };
-        });
-      }
-      // 【本鱼改造 · 10-30 哥哥反馈】陪伴要「念人话」而不是复述识图，所以**真的要用聊天模型**。
-      // 没有聊天模型时直接明确告诉他，而不是先开起来、之后再吐一串识图报错。
-      if (!chatModelReady()) return { ok: false, message: '未接入聊天模型' };
-      // 嗓子/识图没接时**静默降级**：不出声、不截图说话，绝不冒一条报错气泡（哥哥 10-30 定）。
-      const voiceReady = servicesProvider('main').voice.available().ready;
-      // 【汐儿 · 11-16】陪伴到底会不会出声 = 嗓子就绪 + 她自己那个开关没关。
-      // 不出声时必须立刻冒气泡（否则会等一个永远不会来的 play，字就没了）。
-      const companionSpeaks = voiceReady && raw.voice !== false;
-      companion = createCompanion({
-        config: {
-          ...(intervalMs !== undefined ? { intervalMs } : {}),
-          ...(typeof raw.idleStopAfter === 'number' ? { idleStopAfter: raw.idleStopAfter } : {}),
-          // 默认出声（哥哥要"每次都出声"）；真没接嗓子时上面已经乘掉了，这里不会空转
-          voice: voiceReady && raw.voice !== false,
-          ...(typeof raw.prompt === 'string' && raw.prompt.trim() ? { prompt: raw.prompt } : {}),
-        },
-        capture: () => screenCapture.capture(),
-        // 两步走：先识图拿"看到了什么"，再交给**对话模型**说一句人话（而不是把描述原样念出来）。
-        // 任何一步没接上/失败都返回空串 —— companion 把空串当"这一拍不说话"，不会报错也不会冒气泡。
-        look: async (_thumb, _prompt) => {
-          // 【本鱼 · 11-02】陪伴也要有「正在看」的状态：识图慢的时候别让哥哥以为卡死了。
-          // 【汐儿 · 11-16 m23786】哥哥报「没开也挂着正在偷看」：原来 180 秒、成功之后也没人清。
-          // 现在封顶 30 秒，并在这一拍结束时用 finally 撤掉。
-          try {
-          const eyes = servicesProvider('main').eyes.available();
-          if (!eyes.ready) {
-            debugTrace('[look] 识图没就绪：' + String(eyes.reason?.message ?? eyes.reason?.code ?? ''));
-            return '';
-          }
-          const shot = screenCapture.lastShotPath();
-          if (!shot) {
-            debugTrace('[look] 没有截图路径（capture 没落盘？）');
-            return '';
-          }
-          const live = await liveContext();
-          let seen = '';
-          try {
-            // 【本鱼 · 11-02】陪伴也要「看得细」：注回会话的是这段详细描述，
-            // 说出口的那句仍交给 companionLookPrompt 压成 20 字（见下面 generateChat）。
-            seen = (await servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(live.title) })).text;
-          } catch (error) {
-            debugTrace('[look] 识图失败：' + (error instanceof Error ? error.message : String(error)));
-            return '';
-          }
-          const description = seen.trim();
-          if (!description) {
-            debugTrace('[look] 识图回了空描述');
-            return '';
-          }
-          debugTrace('[look] 看到：' + description.slice(0, 120));
-          // 接入 DSH 开着：本鱼只看不说，交给会话（哥哥 11-09 选 A）
-          if (await bridgeHandoff('look', description)) {
-            debugTrace('[look] 已交给 DSH 会话');
-            return '';
-          }
-          const now = findPetInstance(readAllConfig(configPaths), 'main');
-          if (!now) {
-            debugTrace('[look] 找不到 main 这只会话配置');
-            return '';
-          }
-          // 哥哥 11-09：看一眼也走同一个 30 分钟上下文 +「刚看到」，别和对话隔离开
-          // 【汐儿 · 11-18 m27977】屏幕想也要知道自己刚说过什么、哥哥刚说过什么，
-          // 否则她会对着屏幕反复说同一句（哥哥报的「重复的话」）。
-          const system =
-            petSystemPrompt(now) +
-            (await memoryBlockFor('陪伴')) +
-            (await recentSightBlock()) +
-            '\n\n' +
-            reasonBlock({ kind: 'watch', idleMs: lastIdleMs }) +
-            contextBlock(live.line);
-          const history = await recentMessages();
-          const pool =
-            now.conf.chatImageEnabled === true
-              ? limitPool(memePoolFor(now.entry, now.conf), Number(now.conf.chatImageLimit))
-              : [];
-          const generated = await thinkOnScreen((signal) =>
-            usesOwnModel(now.conf)
-              ? generateChatViaGateway(
-                  gatewayFor(now.conf),
-                  system,
-                  history,
-                  companionLookPrompt(description),
-                  pool,
-                  undefined,
-                  signal,
-                )
-              : generateChat(
-                  ctx,
-                  system,
-                  history,
-                  companionLookPrompt(description),
-                  pool,
-                  configuredModel(now.conf, 'chatModel'),
-                ),
-          );
-          if (!generated.ok) {
-            debugTrace('[look] 说话失败：' + generated.message);
-            return '';
-          }
-          debugTrace('[look] 说：' + generated.text);
-          // 说出口的话进对话历史（和对话/陪伴同一个池）
-          void memoryStore.remember({ role: 'pet', text: generated.text.trim(), source: 'chat' }).catch(() => {});
-          // 【本鱼 · 11-02】陪伴看到的画面也要塞回会话：哥哥说「陪伴好像没有塞入会话」
-          void (async () => {
-            try {
-              const bridge = await refreshDshBridge();
-              if (bridge.enabled && dshBridgeUrl !== '') {
-                await sayToDsh(dshBridgeUrl, imageHandoffText(description));
-              }
-            } catch (error) {
-              debugTrace('[look] 描述塞回会话失败：' + (error instanceof Error ? error.message : String(error)));
-            }
-          })();
-          return generated.text;
-          } finally {
-            // 不管看到没看到、说没说出口，这一拍结束就把「正在偷看」撤掉
-            dropHint('status');
-          }
-        },
-        bubble: async (text, opts) => {
-          // 【汐儿 · 11-17 第 2 批】陪伴是「看到」触发：产一条 seen（2 级），等级自带。
-          // 【11-19】改走接线表：`sources/vision` 产事件，`registry.emitSense` 记账。
-          registry.emitSense(visionEvent({ text, ...(opts?.image === undefined ? {} : { imageName: opts.image }) }));
-          // 【汐儿 · 11-16】不再「先冒泡再说」：记下这句话，等音频真的开始由 runSpeakClip 写，
-          // 气泡和声音同一个起点。合成慢就 400 毫秒后先冒一行占位，真出声时被正式气泡盖掉。
-          if (!companionSpeaks) {
-            await servicesProvider('main').bubble.say({ petId: 'main', text, ...(opts?.image ? { image: opts.image } : {}) });
-            return;
-          }
-          companionPending = opts?.image ? { text, image: opts.image } : { text };
-          clearCompanionPlaceholder();
-          // 兜底：play 一直没来（被跳过 / 被顶掉 / 生成中途换拍），1.5 秒后把真话写出来
-          companionFlush = setTimeout(() => {
-            companionFlush = null;
-            if (companionPending === null) return;
-            const lost = companionPending;
-            companionPending = null;
-            writeSayBubble(
-              'main',
-              'companion',
-              lost.image === undefined ? { text: lost.text } : { text: lost.text, image: lost.image },
-            );
-            noteBubble(`flush-no-play pet=main chars=${lost.text.length}`);
-          }, 1500);
-          companionFlush.unref?.();
-        },
-        // 只有嗓子真的就绪才注入：没接嗓子 = 完全不出声，而不是每拍都试一次、留一串失败日志。
-        // 注入时也不吞错——companion 自己会 catch 并只记日志，不会再冒第二条报错气泡。
-        // 【本鱼 10-30】play 必须显式给：companion 的 defaultPlay 依赖 PATH 里的 ffplay，
-        // 打包后的进程 PATH 里没有它 → 合成成功却一声不响（哥哥报的「陪伴没声音」就是这个）。
-        ...(voiceReady
-          ? {
-              speak: async (text: string) => {
-                try {
-                  return (await servicesProvider('main').voice.speak({ text })).audio;
-                } catch (error) {
-                  // 合成失败 = 只会冒字：把记下的那句话写出来，别因为改时序把字也弄丢
-                  if (companionPending !== null) {
-                    const lost = companionPending;
-                    companionPending = null;
-                    clearCompanionPlaceholder();
-                    writeSayBubble(
-                      'main',
-                      'companion',
-                      lost.image === undefined ? { text: lost.text } : { text: lost.text, image: lost.image },
-                    );
-                    noteBubble(`speak-failed pet=main chars=${lost.text.length}`);
-                  }
-                  throw error;
-                }
-              },
-              play: async (audio: Uint8Array) => {
-                // 【汐儿 · 11-15】陪伴的自动出声也走仲裁：跟对话/碎碎念排同一条队，不再自己开播放器。
-                // 【汐儿 · 11-16】气泡交给 runSpeakClip 在播放开始时写（这里把刚记下的那句话带过去）。
-                const pending = companionPending;
-                companionPending = null;
-                clearCompanionPlaceholder();
-                const flushPending = (): void => {
-                  if (pending === null) return;
-                  writeSayBubble(
-                    'main',
-                    'companion',
-                    pending.image === undefined ? { text: pending.text } : { text: pending.text, image: pending.image },
-                  );
-                  noteBubble(`play-failed pet=main chars=${pending.text.length}`);
-                };
-                await centerPlayClip({
-                  audio,
-                  mime: 'audio/wav',
-                  text: pending === null ? '（陪伴）' : pending.text,
-                  priority: 'low',
-                  ...(pending === null ? {} : { bubbleText: pending.text }),
-                  ...(pending === null || pending.image === undefined ? {} : { bubbleImage: pending.image }),
-                }).catch((error: unknown) => {
-                  // 播放这条路出错 = 只会冒字，把字补上；错误照旧往外抛（companion 自己会记日志）
-                  flushPending();
-                  throw error;
-                });
-                debugTrace('[companion] 出声完成 ' + audio.length + ' 字节');
-              },
-            }
-          : {}),
-        pickMeme: () => {
-          const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-          return pickMeme(memePoolFor('main', conf))?.name;
-        },
-        log: (message) => {
-          debugTrace('[companion] ' + message);
-          console.log(message);
-        },
+  /**
+   * 陪伴这一拍的接线（第 46 步搬去 ./companion/wire）：取景、让模型说话、嘴的时序都在那边。
+   * 宿主只交能力——截屏、眼睛、话语气氛、气泡与喇叭；顺序由模块决定，那里有断言。
+   */
+  const buildCompanion = createCompanionFactory({
+    capture: () => screenCapture.capture(),
+    lastShotPath: () => screenCapture.lastShotPath(),
+    // 陪伴开着才需要采样流；停止（包括连续没变自动停）时释放 owner
+    onStart: () => senseSensor.acquire('companion'),
+    onStop: () => senseSensor.release('companion'),
+    live: () => liveContext(),
+    eyes: {
+      // 【11-26 任务 5 合并】开关是「全开或全不开」：手动看一眼、定时一眼看共用同一个判断。
+      merged: async () => lookVisionWithChat() && (await lookModelSeesImages()),
+      ready: () => {
+        const eyes = servicesProvider('main').eyes.available();
+        return eyes.ready
+          ? { ready: true }
+          : { ready: false, reason: String(eyes.reason?.message ?? eyes.reason?.code ?? '') };
+      },
+      look: async (shot, windowTitle) =>
+        servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(windowTitle) }),
+    },
+    // 【11-25 任务 5】定时一眼看也吃「等语音」这个开关：先按住这张图，他开口就并进那一轮。
+    hold: holdLookForSpeech,
+    handoff: (description, shotPath) => bridgeHandoff('look', description, shotPath),
+    speakAbout: async (description, liveNow, shotPath) => {
+      await speakAboutScreen(description, liveNow, 'watch', shotPath);
+    },
+    system: async (liveNow) => {
+      const now = findPetInstance(readAllConfig(configPaths), 'main');
+      if (!now) return null;
+      // 哥哥 11-09：看一眼也走同一个 30 分钟上下文 +「刚看到」，别和对话隔离开。
+      const system = composeCompanionSystem({
+        persona: petSystemPrompt(now),
+        memory: await memoryBlockFor('陪伴'),
+        sight: await recentSightBlock(),
+        reason: reasonBlock({ kind: 'watch', idleMs: lastIdleMs }),
+        context: contextBlock(liveNow.line),
       });
-      companion.start();
-      return { ok: true };
-    } catch (error) {
-      companion = null;
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-  };
-  const stopCompanion = (): void => {
-    companion?.stop();
-    companion = null;
-    companionIntervalMs = 0;
-  };
+      notePrompt('companion', system);
+      return system;
+    },
+    history: () => recentMessages(),
+    pool: () => {
+      const now = findPetInstance(readAllConfig(configPaths), 'main');
+      if (!now) return [];
+      return now.conf.chatImageEnabled === true
+        ? limitPool(memePoolFor(now.entry, now.conf), Number(now.conf.chatImageLimit))
+        : [];
+    },
+    images: async (shotPath) => {
+      const images: ChatImagePart[] = [];
+      if (ctx.standaloneAi?.isReady?.() === true) {
+        const img = screenImageDataBlock(shotPath);
+        if (img.ok) images.push(img.block);
+      } else {
+        const img = await screenImageBlock(ctx, shotPath);
+        if (img.ok) images.push(img.block);
+      }
+      return images;
+    },
+    think: async (input) =>
+      thinkOnScreen(async (signal) => {
+        const now = findPetInstance(readAllConfig(configPaths), 'main');
+        if (!now)
+          return {
+            ok: false as const,
+            reason: 'provider-missing' as const,
+            message: '找不到 main 这只会话配置',
+          };
+        const result = usesOwnModel(now.conf)
+          ? await generateChatViaGateway(
+              gatewayFor(now.conf),
+              input.system,
+              input.history as ChatMemoryMessage[],
+              input.ask,
+              input.pool as MemeEntry[],
+              undefined,
+              signal,
+              undefined,
+              input.shot,
+            )
+          : await generateChat(
+              ctx,
+              input.system,
+              input.history as ChatMemoryMessage[],
+              input.ask,
+              input.pool as MemeEntry[],
+              configuredModel(now.conf, 'chatModel'),
+              input.images as ChatImagePart[],
+            );
+        noteUsage('companion', result);
+        return result;
+      }),
+    remember: (text) => {
+      void memoryStore.remember({ role: 'pet', text: text.trim(), source: 'chat' }).catch(() => {});
+    },
+    // 【本鱼 · 11-02】陪伴看到的画面也要塞回会话：哥哥说「陪伴好像没有塞入会话」。
+    bridgeImage: (description) => {
+      void (async () => {
+        try {
+          const bridge = await refreshDshBridge();
+          if (bridge.enabled && dshBridgeUrl !== '') {
+            await sayToDsh(dshBridgeUrl, imageHandoffText(description));
+          }
+        } catch (error) {
+          debugTrace('[look] 描述塞回会话失败：' + (error instanceof Error ? error.message : String(error)));
+        }
+      })();
+    },
+    // 【汐儿 · 11-27】定时一眼看也要亮【在看】：以前只有手动那一条路点灯，定时看一眼整轮静悄悄。
+    hint: () => pushHint('watch', '【在看】', 'task'),
+    // 这一拍收尾：撤「正在看」的状态，也撤【在看】那盏灯（两处一起收，界面才不会残留）
+    dropStatus: () => {
+      dropHint('status');
+      dropHint('watch');
+    },
+    late: () => companionLate,
+    bubbleSay: (input) => servicesProvider('main').bubble.say(input),
+    speak: async (text) => (await servicesProvider('main').voice.speak({ text })).audio,
+    play: async (clip) => {
+      await centerPlayClip(clip);
+    },
+    pickMeme: () => {
+      const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
+      return pickMeme(memePoolFor('main', conf))?.name;
+    },
+    emit: (text, image) =>
+      registry.emitSense(visionEvent({ text, ...(image === undefined ? {} : { imageName: image }) })),
+    trace: (line) => debugTrace(line),
+    // 【汐儿 · 11-27】陪伴自己停下来的原因以前只进 stdout（独立启动是后台进程，等于丢掉）。
+    // 4.15 那两条自停（「连续 N 次没变」「识图连失 3 次」）查起来全靠猜，所以并进 watch.log。
+    log: (line) => noteLog('watch.log', 'watch', '陪伴：' + line),
+  });
+
+  // 调用点一个字没改：开关状态机搬去 ./companion/run 了，这里只留三个别名
+  const startCompanion = companionRunner.start;
+  const stopCompanion = companionRunner.stop;
+  const configuredCompanionMs = companionRunner.configuredMs;
   // ===================== 看护模式（本鱼 · 11-09） =====================
   // 和陪伴的分工：陪伴答「现在是什么」（每 N 分钟一整张图），
   // 看护答「这段时间**从什么变成了什么**」——12fps 常驻看一条流，
@@ -1605,26 +1464,37 @@ export function apply(ctx: any): void {
   const WATCH_NOTES_MS = WATCH_NOTES_MS_SHARED;
   const WATCH_MIN_GAP_MS = WATCH_MIN_GAP_MS_SHARED;
   const WATCH_FALLBACK_MS = WATCH_FALLBACK_MS_SHARED;
-  interface WatchNote {
-    at: number;
-    note: string;
-    imp: number;
-  }
-  let watchNotes: WatchNote[] = [];
-  let watchLastSpokeAt = 0;
-  let watchLastSaid = '';
-  /** 上一张还在识图/说话就跳过这一张：图一张接一张地来，别把模型调用堆成山 */
-  let watchBusy = false;
+  /**
+   * 看护的开口闸门（第 45 步搬去 ./watch/gate）：两次开口的间隔、三分钟兜底、交给 DSH 时闭嘴。
+   * 上次说了什么、什么时候说的都在里面，宿主只留「这一段已经说过没有」。
+   */
+  const watchGate = createWatchGate({
+    gapMs: () => watchTalkGapMs(),
+    fallbackMs: () => watchFallbackMs(),
+    handoff: (note) => bridgeHandoff('watch', note),
+    say: (text) => {
+      // 走同一个喇叭：陪伴的优先级最高，上一句没说完就排队等
+      void centerSay({ priority: 'high', text, voice: watchSpeakEnabled(), source: 'look', fallbackMs: 12_000 });
+    },
+    trace: (line) => debugTrace(line),
+  });
 
   const hhmm = (at: number): string => {
     const d = new Date(at);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   };
-  /** 陪伴要不要出声（哥哥 11-09：陪伴单独一个开关，默认关；菜单里点一下开） */
+  /**
+   * 陪伴要不要出声。
+   * 【汐儿 · 11-25 筛查】11-20 哥哥 m34789 把「陪伴出声」和「说」层统一成同一个开关
+   * （voice.speak；菜单 watch-voice-toggle 也只写这一处），但这里漏改，还在读
+   * conf.watch.speak —— 那个键默认 false、全仓已无人写它。结果菜单显示「✓ 会出声」，
+   * 陪伴实际永远只冒气泡。这里改成和 voiceSpeakOn() 同一份判断（写法内联，避免提前调用）。
+   */
   const watchSpeakEnabled = (): boolean => {
     const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-    const section = (conf.watch ?? {}) as Record<string, unknown>;
-    return section.speak === true;
+    const section = conf.voice;
+    const raw = section !== null && typeof section === 'object' ? (section as Record<string, unknown>).speak : undefined;
+    return raw !== false;
   };
   /** 陪伴那一整段配置（现读，改完不用重启） */
   const watchSection = (): Record<string, unknown> => {
@@ -1687,10 +1557,6 @@ export function apply(ctx: any): void {
     if (line === '') return;
     void memoryStore.digest(line).catch(() => {});
   };
-  const pruneWatchNotes = (nowMs: number): void => {
-    const kept = watchNotes.filter((n) => nowMs - n.at <= WATCH_NOTES_MS);
-    if (kept.length !== watchNotes.length) watchNotes = kept;
-  };
   /**
    * 【汐儿 · 11-10 m17986 第一刀】识图和说话合成**一次**模型调用。
    *
@@ -1701,8 +1567,6 @@ export function apply(ctx: any): void {
    * 顺手把场景档案（第 5 刀）也接上：一份 ≤200 字的滚动现况，下次识图时带进 prompt，
    * 她才有「接着上一眼往下看」的连续性，而不是每张图都从零认。
    */
-  let watchScene: SceneArchive = emptyScene();
-  let watchSceneSavedAt = 0;
   /** 上一次量到的键鼠空闲时长（毫秒）；-1 = 还没量过 */
   let lastIdleMs = -1;
   /**
@@ -1739,11 +1603,6 @@ export function apply(ctx: any): void {
     }
     return { line: got.line, title: got.title };
   };
-  /** 上下文块的固定写法：空串就什么都不加。 */
-  const contextBlock = (line: string): string =>
-    line === ''
-      ? ''
-      : `\n\n【他这会儿】${line}\n（这是背景：你知道他在忙什么，别一条条念出来，也别反问他「你在干嘛」。）`;
   /**
    * 查资料的账本（本鱼 · 11-10 m18596）。
    * 按名字缓存 6 小时、每天最多查 12 个不同的名字——同一款游戏只烧一次配额，
@@ -1878,40 +1737,24 @@ export function apply(ctx: any): void {
     keepDays: 30,
     log: (message) => console.log('[剧情] ' + message),
   });
-  // 两次开口的间隔与兜底都从配置读（watch.talkGapSec / watch.fallbackSec）
-  const loadWatchScene = async (): Promise<void> => {
-    try {
-      const raw = await readFile(watchScenePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<SceneArchive>;
-      watchScene = {
-        ...emptyScene(),
-        ...parsed,
-        events: Array.isArray(parsed.events) ? parsed.events.slice(-5) : [],
-        talked: Array.isArray(parsed.talked) ? parsed.talked.slice(-5) : [],
-        lookedUp: Array.isArray(parsed.lookedUp) ? parsed.lookedUp.slice(-8) : [],
-        topics: Array.isArray(parsed.topics) ? parsed.topics.slice(-12) : [],
-      };
-    } catch {
-      /* 第一次跑没有档案，很正常 */
-    }
-  };
-  /** 写盘节流：最多一分钟写一次，别每张图都砸硬盘 */
-  const saveWatchScene = (): void => {
-    const now = Date.now();
-    if (now - watchSceneSavedAt < 60_000) return;
-    watchSceneSavedAt = now;
-    void (async () => {
-      try {
-        await mkdir(watchSceneDir, { recursive: true });
-        await writeFile(watchScenePath, JSON.stringify(watchScene, null, 2), 'utf8');
-      } catch {
-        /* 写不进去就算了，档案是辅助不是命脉 */
-      }
-    })();
-  };
-  /** 话题主题：同一款游戏里的同一件事才算一条（用来合并池子里的重复） */
-  const topicKey = (game: string, event: string, note: string): string =>
-    `${game}|${event.trim() === '' ? note.slice(0, 10) : event.trim()}`;
+  /**
+   * 看护的备忘录（第 48 步搬去 ./watch/memo）：场景档案、最近几条识图笔记、窗口时间线。
+   * 以前这三份散在上面，谁都能改；现在读盘 / 夹取 / 节流 / 过期 / 重置都在模块里。
+   */
+  const watchMemo = createWatchMemo({
+    scenePath: watchScenePath,
+    sceneDir: watchSceneDir,
+    noteTtlMs: WATCH_NOTES_MS,
+    readText: (path) => readFile(path, 'utf8'),
+    writeText: async (path, text) => {
+      await writeFile(path, text, 'utf8');
+    },
+    mkdirp: async (path) => {
+      await mkdir(path, { recursive: true });
+    },
+  });
+  // 【11-26 第 48 步】`loadWatchScene` 在旧代码里写了却从没被调用（scene.json 只写不读），接上
+  void watchMemo.load();
 
   /** 哥哥 11-09 晚 m16399：「我得看看笔记和上下文的记录，还有识图到底看了些什么」。
    *  所以每次陪伴出图都留档：${userRoot}/logs/陪伴/YYYY-MM-DD.jsonl 一行 + sheets/ 里一张 PNG。
@@ -1924,12 +1767,11 @@ export function apply(ctx: any): void {
   const gridDir = join(watchSheetDir, 'grid');
   const gridRing: { at: number; image: Buffer }[] = [];
   let gridLastAt = 0;
-  let watchTimeline: TimelineEntry[] = [];
   /** 新一轮陪伴开始/结束都清一遍：旧帧拼进新宫格 = 她描述的是十几分钟前的屏幕（11-20 哥哥问「拼图做了吗」时查出来的） */
   const resetGridRing = (): void => {
     gridRing.length = 0;
     gridLastAt = 0;
-    watchTimeline = [];
+    watchMemo.resetWindow();
   };
   const rememberGridFrame = (image: Buffer, at: number): void => {
     gridRing.push({ at, image });
@@ -2003,304 +1845,62 @@ export function apply(ctx: any): void {
   const pruneWatchSheets = async (): Promise<void> => {
     const now = Date.now();
     const log = (line: string): void => console.log(line);
-    // 0.6 起是 .jpg；0.5.x 留下的是 .png（内容同样是 JPEG），两种都要收，不然老图永远清不掉。
-    for (const ext of ['.jpg', '.png']) {
-      await pruneDir(watchSheetDir, { now, keepDays: 3, maxBytes: 150 * 1024 * 1024, ext, log });
-    }
+    // 【汐儿 · 11-27】以前按扩展名各收一遍（.jpg 一遍、.png 一遍），而 pruneDir 每次都会
+    // 「至少留最新 20 张」+「≤150MB」各算一次 → 两批各自守线，老 png 一辈子删不掉，
+    // 总占用能到 ~170MB（实测 11-27 是 327 个文件 / 141MB，其中 20 张 11-19 的 png 清不掉）。
+    // 现在一次收全目录（不传 ext）：150MB 与 3 天是**整个目录**的线，留最新 20 张也不分批算。
+    // 目录里的 grid 子目录不受影响——pruneDir 只动普通文件。
+    await pruneDir(watchSheetDir, { now, keepDays: 3, maxBytes: 150 * 1024 * 1024, log });
   };
-  const watchSheet = async (png: Buffer, meta: WatchSheetMeta): Promise<void> => {
-    const eyes = servicesProvider('main').eyes.available();
-    if (!eyes.ready) {
-      debugTrace('[watch] 识图没就绪：' + String(eyes.reason?.message ?? ''));
-      return;
-    }
-    if (watchBusy) {
-      debugTrace('[watch] 上一张还没处理完，跳过 #' + meta.index);
-      return;
-    }
-    watchBusy = true;
-    const t0 = Date.now();
-    pushHint('watch', '【在看】', 'task');
-    // 【汐儿 · 11-16 体检 B3】准备段以前在 try 外面：readForeground / refreshTarget / storyCache
-    // 任何一个抛异常，watchBusy 就永远是 true（之后每张图都被「上一张还没处理完」挡掉），
-    // 【在看】也一直挂着。现在全部圈进来，出错走同一个出口。
-    let fg: ForegroundInfo;
-    let targetWin: WindowInfo | null = null;
-    let title = '';
-    let winLine = '';
-    let story: Awaited<ReturnType<typeof storyCache.get>> = null;
-    try {
-      // 前台窗口 + 空闲时长 + 浏览器网址一次拿到（本鱼 · 11-10 m18596 / 11-11 m19041）：
-      // 窗口标题里往往就是游戏名，浏览器里就是页面标题，地址栏还能给出网址——
-      // 有了这些才分得清「在打游戏 / 在看视频 / 在看网页」，也才有名字去查资料。
-      // 字符串不经过坐标系，所以没有 11-09 那个 DPI 坑。
-      fg = await readForeground();
+  /** 一张图的整条流水（忙标 / 提前开口 / 攒话题 / 记账）在 ./watch/frame */
+  const watchFrame = createWatchFrame({
+    trace: (line) => debugTrace(line),
+    hint: () => pushHint('watch', '【在看】', 'task'),
+    dropHint: () => dropHint('watch'),
+    eyes: () => servicesProvider('main').eyes.available(),
+    prepare: async () => {
+      const fg = await readForeground();
       if (fg.idleMs >= 0) lastIdleMs = fg.idleMs;
       lastFg = fg;
       await refreshTarget();
-      // 【汐儿 · 11-16 m21257/m21304】不再分游戏/视频/网页三套逻辑，也不再「先查资料再说话」：
-      // 名字就是窗口标题（剥掉浏览器尾巴），查不查由她自己决定（提示词里教她输出检索标记）。
-      targetWin = lastTargetWin;
-      title = targetWin === null ? pageName(fg.title) : pageName(targetWin.title);
-      winLine = targetWin === null ? '（整屏，没读到具体窗口）' : lastTargetLabel;
-      // B站剧情梗概留着（哥哥 11-16 m21310「b站的部分我支持你留」）：有网址才取，拿不到就 null。
-      story = fg.url.includes('bilibili.com/video/') ? await storyCache.get(fg.url, title) : null;
-    } catch (error) {
-      debugTrace('[watch] 取景准备失败：' + String(error instanceof Error ? error.message : error));
-      watchBusy = false;
-      dropHint('watch');
-      return;
-    }
-    // 【汐儿 · 11-19 m30770】他这会儿：①窗口时间线（名字变了才记）②离开多久 ③窗口形状+屏幕尺寸
-    if (title !== '') watchTimeline = pushTimeline(watchTimeline, { at: t0, label: title });
-    // 【汐儿 · 11-22 m35769】窗口名也进日志（以前只写在陪伴 jsonl 里，`mind.log` 里查不到）
-    noteLog('mind.log', 'watch', `win=${title === '' ? '-' : title}`);
-    const screenCtx = contextLine({
-      timeline: watchTimeline,
-      idleMs: fg.idleMs,
-      rect: targetWin?.rect ?? fg.rect,
-      screen: fg.screen,
-      now: t0,
-    });
-    let spoke = '';
-    let gridFrames = 0;
-    let gridMs = 0;
-    let gateBusy = false;
-    /**
-     * 说一句。三道闸都在这：45 秒间隔 / 他停手了（重要性 3 例外）/ 接入接管。
-     * 【汐儿 · 11-10 m17986 第三刀】流式和整段处理共用这一个口子，
-     * 所以「话先到嘴」时能立刻开口，不必等「现况」那几行也生成完。
-     */
-    const trySpeak = async (
-      text: string,
-      imp: number,
-      note: string,
-    ): Promise<'said' | 'gap' | 'busy' | 'bridge' | 'dupe' | 'empty'> => {
-      if (spoke !== '') return 'said';
-      if (gateBusy) return 'dupe';
-      const clipped = text.length > 60 ? `${text.slice(0, 60)}…` : text;
-      if (clipped === '') return 'empty';
-      gateBusy = true;
-      try {
-        const nowMs = Date.now();
-        const elapsed = watchLastSpokeAt === 0 ? watchFallbackMs() : nowMs - watchLastSpokeAt;
-        // 最大兜底留着（超过 3 分钟没开口就免掉「等他停手」），但按新时机基本不会触发
-        const force = elapsed >= watchFallbackMs();
-        if (watchLastSpokeAt !== 0 && nowMs - watchLastSpokeAt < watchTalkGapMs() && !force) return 'gap';
-        // 【汐儿 · 11-10 m18204 哥哥拍板】「本身就不需要操作时才接话」——
-        // 打游戏手基本不停，旧闸门（idle<2 秒就不许说）把 83/87 张图全吞了。
-        // 现在不看他停没停手，开不开口交给她自己判断（提示词里写清「没意思就写 -」）。
-        // 接入 DSH 开着：把看到的交给会话，身体不再自己说（哥哥 11-09 选 A）
-        if (await bridgeHandoff('watch', note)) {
-          watchLastSpokeAt = Date.now();
-          debugTrace('[watch] 交给 DSH 会话');
-          return 'bridge';
-        }
-        watchLastSpokeAt = Date.now();
-        watchLastSaid = clipped;
-        spoke = clipped;
-        // 走同一个喇叭：陪伴的优先级最高，上一句没说完就排队等
-        void centerSay({
-          priority: 'high',
-          text: clipped,
-          voice: watchSpeakEnabled(),
-          source: 'companion',
-          fallbackMs: 12_000,
-        });
-        return 'said';
-      } finally {
-        gateBusy = false;
-      }
-    };
-    try {
-      const found = findPetInstance(readAllConfig(configPaths), 'main');
-      const persona = found ? petSystemPrompt(found) : '';
-      const tpl = watchTemplates();
-      // 【汐儿 · 11-19 m30766】攒够就拼一张 3×2 送识图，比单帧更能看出「刚才在干嘛」
-      rememberGridFrame(png, t0);
-      const grid = await maybeComposeGrid();
-      gridFrames = grid === null ? 0 : grid.frames;
-      gridMs = grid === null ? 0 : grid.ms;
-      const lookImage = grid === null ? png : grid.image;
-      // 【汐儿 · 11-16 m21304】一套提示词；「查不查」交给模型自己判断（它输出 [[web_search: 词]]）
-      const prompt = buildWatchPrompt({
-        scene: watchScene,
-        notes: watchNotes,
-        lastSaid: watchLastSaid,
-        lastSaidAgoMs: watchLastSpokeAt === 0 ? 0 : Date.now() - watchLastSpokeAt,
+      const targetWin = lastTargetWin;
+      const title = targetWin === null ? pageName(fg.title) : pageName(targetWin.title);
+      const story = fg.url.includes('bilibili.com/video/') ? await storyCache.get(fg.url, title) : null;
+      return {
+        fg,
+        window: targetWin,
+        title,
+        winLine: targetWin === null ? '（整屏，没读到具体窗口）' : lastTargetLabel,
         idleMs: lastIdleMs,
-        persona,
-        cropped: meta.cropped,
-        window: winLine,
-        context: screenCtx,
-        ...(grid === null ? {} : { grid: true }),
-        ...(story !== null ? { bili: story.summary } : {}),
-        impNeed: watchImpNeed(),
-        template: tpl.prompt,
-      });
-      // 流式：一句一句收，第一行「要说的话」够了就先开口，剩下的（现况/游戏名）边生成边看
-      let streamed = '';
-      let consumedUpTo = 0;
-      const early = { say: '', imp: 0, note: '', fired: false };
-      const onDelta = (chunk: string): void => {
-        streamed += chunk;
-        for (;;) {
-          const nl = streamed.indexOf('\n', consumedUpTo);
-          if (nl < 0) break;
-          const line = streamed.slice(consumedUpTo, nl).trim();
-          consumedUpTo = nl + 1;
-          const hit = /^([1-7])\s*[|｜]\s*(.*)$/u.exec(line);
-          if (!hit) continue;
-          const slot = hit[1];
-          const body = (hit[2] ?? '').trim();
-          if (slot === '3') {
-            const said = body.replace(/^(要说的话|说话|say)\s*[:：]?\s*/i, '').trim();
-            if (said !== '' && !/^[-－—]+$/u.test(said)) early.say = said;
-          } else if (slot === '2') {
-            const n = Number((/\d/.exec(body) ?? ['2'])[0]);
-            early.imp = n >= 1 && n <= 3 ? n : 2;
-          } else if (slot === '1') {
-            early.note = body;
-          }
-          if (!early.fired && early.say !== '' && early.imp > 0) {
-            early.fired = true;
-            const wait = Date.now() - t0;
-            void trySpeak(early.say, early.imp, early.note).then((result) => {
-              debugTrace(`[watch] 流式开口（${wait}ms 时拿到话）：${result} ${early.say}`);
-            });
-          }
-        }
+        story,
       };
-      // 只此一次调用：要说的话、关键点、重要性、现况一起回来
-      const seen = await servicesProvider('main').eyes.look({ image: lookImage, prompt, onDelta });
-      const noteMs = Date.now() - t0;
-      const reply = parseWatchReply(String(seen.text ?? ''));
-      const idleMs = fg.idleMs;
-      if (reply.note === '') return;
-      // 【汐儿 · 11-10 m18222】她要看细节：拿「最近那一帧」的单张大图再问一次（每张六宫格最多一次）
-      let detailText = '';
-      let detailMs = 0;
-      if (reply.detail !== '' && meta.cropped) {
-        const d0 = Date.now();
-        try {
-          const still = await grabStill(watchFfmpeg());
-          const ask = await servicesProvider('main').eyes.look({
-            image: still,
-            prompt: buildDetailPrompt(reply.detail, tpl.detail, title),
-          });
-          detailText = String(ask.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
-        } catch (error) {
-          debugTrace('[watch] 回看失败：' + (error instanceof Error ? error.message : String(error)));
-        }
-        detailMs = Date.now() - d0;
-        if (detailText !== '') debugTrace(`[watch] 回看「${reply.detail}」→ ${detailText}`);
-      }
-      const nowMs = Date.now();
-      const noteText = detailText === '' ? reply.note : `${reply.note}（细看：${detailText}）`;
-      watchNotes.push({ at: nowMs, note: noteText, imp: reply.imp });
-      pruneWatchNotes(nowMs);
-      watchScene = mergeScene(watchScene, {
-        nowMs,
-        kind: reply.kind,
-        game: reply.game,
-        brief: reply.brief,
-        note: noteText,
-      });
-      debugTrace(
-        `[watch] 笔记 #${meta.index} ${reply.imp}|${noteText}${reply.say === '' ? '' : ` 想说「${reply.say}」`}`,
-      );
-      // 【11-18 待办第 2 条】笔记落进屏幕流水（`memory/screens/<日期>.jsonl`），
-      // 不再混进当天记忆：那边是「说了什么」，笔记只是「看到了什么」，只做 3 条注入。
-      void appendScreen(screensDir, {
-        at: nowMs,
-        app: fg.exe,
-        title: title === '' ? fg.title : title,
-        note: noteText,
-      }).catch(() => {});
-      const sheetName = await saveWatchSheet(png, meta);
-      const staleAt = Date.now() - meta.shotAtMs;
-      const logBase = {
-        t: new Date(nowMs).toISOString(),
-        reason: meta.reason,
-        kind: meta.kind,
-        score: Math.round(meta.score),
-        sheet: sheetName,
-        grid: gridFrames === 0 ? null : { frames: gridFrames, ms: gridMs },
-        note: noteText,
-        imp: reply.imp,
-        noteMs,
-        idleMs,
-        detailMs,
-        staleMs: staleAt,
-        window: fg.title,
-        exe: fg.exe,
-        mode: watchMode(),
-        url: fg.url,
-        target: {
-          title,
-          cropped: meta.cropped,
-          hwnd: targetWin?.hwnd ?? 0,
-          rect: targetWin?.rect ?? null,
-        },
-        bili: {
-          ok: story !== null,
-          chars: story?.summary.length ?? 0,
-          cached: story?.cached ?? false,
-        },
-      };
-      // 攒话题（哥哥 11-10：放弃同话题硬冷却，改成攒着、同主题合并、说完标记消耗）
-      if (reply.say !== '') {
-        watchScene = {
-          ...watchScene,
-          topics: mergeTopics(watchScene.topics, {
-            key: topicKey(reply.game, reply.event, reply.note),
-            text: reply.say,
-            at: nowMs,
-            imp: reply.imp,
-          }),
-        };
-      }
-      // 流式那步已经把话说了，这里只补账；没说成就从池子里挑一条再到闸门走一遍
-      let outcome: 'said' | 'gap' | 'busy' | 'bridge' | 'dupe' | 'empty' | 'nothing' =
-        spoke === '' ? 'nothing' : 'said';
-      let spokenKey = '';
-      if (spoke === '') {
-        const topic = pickTopic(watchScene.topics, nowMs);
-        if (topic) {
-          outcome = await trySpeak(topic.text, topic.imp, reply.note);
-          if (outcome === 'said') spokenKey = `${topic.key}@${topic.at}`;
-        }
-      }
-      if (spoke !== '') {
-        const at = watchLastSpokeAt;
-        watchScene = {
-          ...mergeScene(watchScene, { nowMs: at, said: spoke }),
-          topics: watchScene.topics.map((t) =>
-            t.text === spoke || `${t.key}@${t.at}` === spokenKey
-              ? ({ ...t, consumed: true } satisfies TalkTopic)
-              : t,
-          ),
-        };
-        // 说出口的话进对话历史（和语音走同一个池）；识图笔记仍然只走 source='watch'
-        void memoryStore.remember({ role: 'pet', text: spoke, source: 'chat' }).catch(() => {});
-        digestHighlight(`${hhmm(Date.now())} 看到他${noteText}`);
-        appendWatchLog({
-          ...logBase,
-          said: spoke,
-          voice: watchSpeakEnabled(),
-          totalMs: Date.now() - meta.shotAtMs,
-        });
-      } else {
-        appendWatchLog({ ...logBase, said: '', drop: outcome === 'nothing' ? 'nothing' : outcome });
-      }
-      saveWatchScene();
-    } catch (error) {
-      debugTrace('[watch] 看护失败：' + (error instanceof Error ? error.message : String(error)));
-    } finally {
-      watchBusy = false;
-      dropHint('watch');
-    }
-  };
+    },
+    noteLog: (line) => noteLog('mind.log', 'watch', line),
+    memo: watchMemo,
+    gate: watchGate,
+    persona: () => {
+      const found = findPetInstance(readAllConfig(configPaths), 'main');
+      return found ? petSystemPrompt(found) : '';
+    },
+    templates: watchTemplates,
+    rememberFrame: rememberGridFrame,
+    composeGrid: maybeComposeGrid,
+    look: (ask) => servicesProvider('main').eyes.look(ask),
+    still: () => grabStill(watchFfmpeg()),
+    saveScreen: (entry) => {
+      void appendScreen(screensDir, entry).catch(() => {});
+    },
+    saveSheet: saveWatchSheet,
+    mode: () => watchMode(),
+    speakEnabled: () => watchSpeakEnabled(),
+    impNeed: () => watchImpNeed(),
+    remember: (text) => {
+      void memoryStore.remember({ role: 'pet', text, source: 'chat' }).catch(() => {});
+    },
+    digest: (line) => digestHighlight(line),
+    appendLog: (entry) => appendWatchLog(entry),
+  });
+  const watchSheet = watchFrame.run;
 
   // 【汐儿 · 11-16 m21257】自动/窗口模式每 5 秒看一眼前台是谁，窗口换了跟着换。
   // 全屏模式不巡检（没必要每 5 秒开一个 PowerShell）。
@@ -2347,7 +1947,11 @@ export function apply(ctx: any): void {
   const startWatch = (pace?: WatchPace): { ok: true } | { ok: false; message: string } => {
     // 闸门是**眼睛**：看护的产出全靠识图，眼睛没接上就别让人白等 CPU
     const eyes = servicesProvider('main').eyes.available();
-    if (!eyes.ready) return { ok: false, message: '眼睛没接上，陪伴开不了' };
+    noteLog('watch.log', 'watch', `start 请求 pace=${pace ?? '(按配置)'} eyes.ready=${eyes.ready} 已有=${watch !== null} 在跑=${watchRunning()}`);
+    if (!eyes.ready) {
+      noteLog('watch.log', 'watch', 'start 拒绝：眼睛没接上');
+      return { ok: false, message: '眼睛没接上，陪伴开不了' };
+    }
     if (pace) {
       watchPace = pace;
       // 菜单选的节奏写回配置：下次点「看护」按这个来（和陪伴改间隔同一个做法）
@@ -2369,13 +1973,18 @@ export function apply(ctx: any): void {
     });
     resetGridRing();
     if (!watch) {
-      watch = createWatchMode({
-        ffmpegPath: watchFfmpeg(),
+      watch = createSenseWatch({
+        sensor: senseSensor,
         tuning: watchTuning(),
         onSheet: watchSheet,
         // 【汐儿 · 11-16 m21257】宫格整套删掉，永远单张；这里只交出「该裁哪块」
         cropTarget: () => cropCache,
-        log: (message) => console.log(message),
+        // 【汐儿 · 11-26】看护的每一句自述原来只落 console（进程一关就没了），
+        // 出「开了没截图 / 过一会儿自己关」时无从下手。现在同一句既打 console 也落 logs/watch.log。
+        log: (message) => {
+          console.log(message);
+          noteLog('watch.log', 'watch', message.replace(/^\[watch\]\s*/, ''));
+        },
         // 哥哥 11-09 晚改：连续 15 分钟画面没变化才收工（6 分钟会误伤读文档/看视频的人）；
         // 这段时间里只要有人找过她，就当人还在，重新计 15 分钟。收工前吭一声，别悄无声息消失。
         stillStopSec: 15 * 60,
@@ -2394,16 +2003,17 @@ export function apply(ctx: any): void {
     }
     if (watch.status().running) return watch.setPace(watchPace);
     // 新一轮看护：笔记和「上次说过什么」清零（跨轮的记忆靠 memory 里的 watch 条目，不靠内存）
-    watchNotes = [];
-    watchLastSpokeAt = 0;
-    watchLastSaid = '';
-    watchBusy = false;
+    watchMemo.clearNotes();
+    watchGate.reset();
+    watchFrame.reset();
     const started = watch.start(watchPace);
+    noteLog('watch.log', 'watch', `start 结果 ok=${started.ok}${started.ok ? '' : ` reason=${started.message}`}`);
     // 自动/窗口模式：每 5 秒看一眼前台是谁（11-16 m21257）
     if (started.ok) startTargetPoll();
     return started;
   };
   const stopWatch = (): void => {
+    noteLog('watch.log', 'watch', `stop 请求（外部/菜单）在跑=${watchRunning()}`);
     watch?.stop();
     stopTargetPoll();
     cropCache = null;
@@ -2479,115 +2089,151 @@ export function apply(ctx: any): void {
   /** 识图提示词带上「这是哪个窗口」，省得它猜（哥哥 m31134）。 */
   const lookPrompt = (windowName: string): string =>
     windowName === '' ? LOOK_DETAIL_PROMPT : `${LOOK_DETAIL_PROMPT}\n（这应该是「${windowName}」窗口的截图。）`;
-  const lookOnce = async (): Promise<{ ok: boolean; message?: string }> => {
-    const lookT0 = Date.now();
-    const lookMark = (what: string): void => {
-      noteLog('mind.log', 'look', `${what} +${Date.now() - lookT0}ms`);
-    };
-    lookMark('begin');
-    // 【汐儿 · 11-15 23:16】一眼看**不再打断**正在说的话（哥哥定：陪伴、一眼看不该掐语音）。
-    touchUser();
-    // 【汐儿 · 11-16 晚 m24151】这是哥哥手按的动作：先把「在听 / 在想」撤掉，
-    // 否则他按完看一眼，结果那句 high 也会被 earMuted() 挡掉——看着就像「看一眼把语音挤没了」。
-    setEarPhase('idle');
-    dropHint('think');
-    // 【11-20 m31853】灯要跟着他按下去那一刻亮：一眼看整轮 4~5 秒里，
-    // 截屏 ~0.5 秒 + 识图 2~5 秒 + 生成 1~2 秒，以前灯只在最后一段亮，看着像「没反应，最后闪一下」。
-    pushHint('watch', '【在看】', 'task');
-    // 先冒「正在偷看」：截屏 + 识图 + 对话要好几秒，不冒的话哥哥只会觉得「没反应」。
-    // 【汐儿 · 11-16】封顶 30 秒；成功说完立刻撤掉（失败那句 18 秒自己会走）。
-    const fail = async (message: string): Promise<{ ok: false; message: string }> => {
-      await statusBubble(`看一眼失败：${message}`, 18_000);
-      return { ok: false, message };
-    };
-    // 哥哥 10-30：没接聊天模型就别给开「看一眼」——识图原文直接念出来只是机械复读，
-    // 所以这里和陪伴用同一道闸：先有模型，才谈看不看。
-    if (!chatModelReady()) return fail('未接入聊天模型');
-    try {
-      await screenCapture.capture();
-      const shot = screenCapture.lastShotPath();
-      lookMark('shot');
-      if (!shot) return fail('还没截到图');
-      const eyes = servicesProvider('main').eyes.available();
-      if (!eyes.ready) return fail(`识图接口没配好：${eyes.reason?.message ?? '未知原因'}`);
-      const live = await liveContext();
-      // 【汐儿 · 11-22 m35769】哥哥问「读窗口名生效了吗」——以前窗口名只进提示词、不落日志，
-      // 事后根本查不出来。这里记一行，`logs/mind.log` 里 `[look] win=` 就是当时的窗口名。
-      noteLog('mind.log', 'look', `win=${live.title === '' ? '-' : live.title}`);
-      const seen = await servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(live.title) });
-      lookMark('eyes');
-      const description = (seen.text ?? '').trim();
-      if (!description) return fail('识图没说出画面');
-      // 接入 DSH 开着：身体只说"我看到了什么"，说什么交给会话（哥哥 11-09 选 A）
-      if (await bridgeHandoff('look', description)) {
-        await statusBubble('（看一眼交给 DSH 了，等她回话）', 6_000);
-        return { ok: true };
+  /**
+   * 【11-26 任务 5 合并】聊天模型到底收不收图：决定「看一眼直接交给对话模型」能不能走。
+   * 跟 DSH 自己的图片准入同一个口径（inputModalities 含 "image"）；问不出来（null）就照走，
+   * 真不收时 generateChat 会退成纯文字重跑一遍（见 chat.ts 的 looksLikeImageRejection）。
+   * 独立模式问不出来，一律照走。
+   */
+  const lookModelSeesImages = async (): Promise<boolean> => {
+    if (ctx.standaloneAi?.isReady?.() === true) return true;
+    const found = findPetInstance(readAllConfig(configPaths), 'main');
+    const sel = (found ? configuredModel(found.conf, 'chatModel') : null) ?? ctx.agentDefaultModel.currentSelection();
+    return (await modelSeesImages(ctx, sel.provider, sel.model)) !== false;
+  };
+  /** 把「看到什么」交给聊天模型、用她的语气说一句：一眼看与定时一眼看共用。
+   *  【11-26 模块化】主体搬去 mind/speak-screen.ts（提示词组装属于【想】），这里只把宿主的本事接进去。
+   *  返回失败原因（调用方决定冒不冒气泡），成功就说出口并进对话历史。 */
+  /** 看一眼之后说一句：接线搬去 ./see/wire（第 54 步），这里只交宿主的本事 */
+  const speakAboutScreen = createSpeakAbout({
+    findMain: () =>
+      findPetInstance(readAllConfig(configPaths), 'main') as unknown as SpeakAboutPet | undefined,
+    poolFor: (pet) =>
+      pet.conf.chatImageEnabled === true
+        ? limitPool(memePoolFor(pet.entry, pet.conf), Number(pet.conf.chatImageLimit))
+        : [],
+    systemFor: async (pet) => {
+      const system = composeLookSystem({
+        persona: petSystemPrompt(pet as never),
+        memory: await memoryBlockFor('看一眼'),
+        // 【11-27 m09040】这里**不再拼最近 10 分钟的屏幕笔记**：一眼看说的是"现在这一张"，
+        // 拼上旧笔记，模型就会照十分钟前的画面说事，听起来像"她拿的是老图"。笔记留给陪伴——
+        // 它是连着看、要记得刚才发生了什么的那一路（见 buildCompanion 那套 system）。
+        reason: reasonBlock({ kind: 'look', idleMs: lastIdleMs }),
+      });
+      notePrompt('look', system);
+      return system;
+    },
+    imageParts: async (shotPath) => {
+      if (ctx.standaloneAi?.isReady?.() === true) {
+        // 独立模式（自己填 key）没有宿主附件服务：把图本身（base64）捎过去
+        const img = screenImageDataBlock(shotPath);
+        return img.ok ? [img.block] : [];
       }
-      // 第二步：把「看到的」交给聊天模型，让它用自己的语气说（和陪伴同一个 prompt）
-      const found = findPetInstance(readAllConfig(configPaths), 'main');
-      if (!found) return fail('找不到桌宠配置');
-      // 刚看到的那张图本身就是这次的话头；再带上最近 10 分钟的笔记（如果陪伴同时开着）
-      const system =
-        petSystemPrompt(found) +
-        (await memoryBlockFor('看一眼')) +
-        (await recentSightBlock()) +
-        '\n\n' +
-        reasonBlock({ kind: 'look', idleMs: lastIdleMs }) +
-        contextBlock(live.line);
-      const pool =
-        found.conf.chatImageEnabled === true
-          ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
-          : [];
-      lookMark('gen');
-      const generated = await thinkOnScreen((signal) =>
-        usesOwnModel(found.conf)
-          ? generateChatViaGateway(
-              gatewayFor(found.conf),
-              system,
-              [],
-              companionLookPrompt(description),
-              pool,
+      const img = await screenImageBlock(ctx, shotPath);
+      return img.ok ? [img.block] : [];
+    },
+    // 【11-26 哥哥重申】不接 DSH 时，看一眼 / 定时一眼看 / 对话必须是**同一个上下文**
+    history: () => recentMessages(),
+    ask: (pet, req) =>
+      thinkOnScreen(async (signal) => {
+        const result = usesOwnModel(pet.conf)
+          ? await generateChatViaGateway(
+              gatewayFor(pet.conf),
+              req.system,
+              req.history as Parameters<typeof generateChatViaGateway>[2],
+              req.question,
+              req.pool as Parameters<typeof generateChatViaGateway>[4],
               undefined,
               signal,
+              undefined,
+              req.shotPath,
             )
-          : generateChat(
+          : await generateChat(
               ctx,
-              system,
-              [],
-              companionLookPrompt(description),
-              pool,
-              configuredModel(found.conf, 'chatModel'),
-            ),
-      );
-      if (!generated.ok) return fail(generated.message ?? '模型没接上');
-      const text = generated.text.trim();
-      if (!text) return fail('模型没说话');
-      // 看一眼和陪伴一样是最高的优先级（哥哥 11-09 晚定的规矩）
-      await sayWithVoice('main', text, generated.image, 'high');
-      dropHint('status');
-      // 「看一眼」说出口的话也进对话历史（和陪伴、语音同一个池）
+              req.system,
+              req.history as Parameters<typeof generateChat>[2],
+              req.question,
+              req.pool as Parameters<typeof generateChat>[4],
+              configuredModel(pet.conf, 'chatModel'),
+              req.images as Parameters<typeof generateChat>[6],
+            );
+        noteUsage('look', result);
+        return result;
+      }),
+    // 看一眼和陪伴一样是最高的优先级（哥哥 11-09 晚定的规矩）
+    say: async (text, image) => {
+      await sayWithVoice('main', text, image, 'high');
+    },
+    afterSay: () => dropHint('status'),
+    // 「看一眼」说出口的话也进对话历史（和陪伴、语音同一个池）
+    remember: (text) => {
       void memoryStore.remember({ role: 'pet', text, source: 'chat' }).catch(() => {});
-      digestHighlight(`${hhmm(Date.now())} ${text}`);
-      // 【本鱼 · 11-01】菜单/语音触发的「看一眼」是本鱼自己在看：看到的画面也得投进 DSH 会话，
-      // 否则会话里只有本鱼说了一句话、没有任何依据（哥哥报「看完图没发给会话」）。
-      // 桥那边（会话里贴图）是另一条路，由插件自己 lookImage + 回投，不会重复。
+    },
+    highlight: (text) => digestHighlight(`${hhmm(Date.now())} ${text}`),
+    // 【本鱼 · 11-01】菜单/语音触发的「看一眼」是本鱼自己在看：画面也得投进 DSH 会话，
+    // 否则会话里只有本鱼说了一句话、没有任何依据（哥哥报「看完图没发给会话」）。
+    handoffImage: (seen) => {
       void (async () => {
         try {
           const bridge = await refreshDshBridge();
           if (bridge.enabled && dshBridgeUrl !== '') {
-            await sayToDsh(dshBridgeUrl, imageHandoffText(description));
+            await sayToDsh(dshBridgeUrl, imageHandoffText(seen));
           }
         } catch {
           /* 投递失败不影响本鱼已经说出口的那句 */
         }
       })();
-      return { ok: true };
-    } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
-    } finally {
-      // 兜底：成功时这盏已经在 show() 里灭了，这里只负责失败/提前 return 不留灯。
-      dropHint('watch');
-    }
+    },
+  });
+  /**
+   * 看一眼：主体在 see/look.ts（顺序与分支那套），这里只把宿主的本事接进去。
+   * 搬出去的理由：这段以前住在 7300 行的 index.ts 里，和截屏、识图、桥、气泡全缠在一起。
+   */
+  const lookOnce = async (): Promise<{ ok: boolean; message?: string }> => {
+    // 【11-27】这一眼自己的那张：不再回头问 screenCapture.lastShotPath()——那个"最近一张"是
+    // 陪伴和一眼看共用的，两路撞上时谁后截谁赢，先截的那一路就会抱着对方那张图去识图/说话。
+    // captureStill() 直接把这回截的路径还回来，谁也别猜。
+    let shotPath: string | undefined;
+    return runLook({
+      // 窗口名那行老日志就是 `[look] win=xxx`（不带耗时），其余步骤带 +Nms
+      note: (step, elapsedMs) => {
+        noteLog('mind.log', 'look', step.startsWith('win=') ? step : `${step} +${elapsedMs}ms`);
+      },
+      onBegin: () => {
+        // 【汐儿 · 11-15 23:16】一眼看**不再打断**正在说的话（哥哥定：陪伴、一眼看不该掐语音）
+        touchUser();
+        // 【汐儿 · 11-16 晚 m24151】这是哥哥手按的动作：先把「在听 / 在想」撤掉
+        setEarPhase('idle');
+        dropHint('think');
+        // 【11-20 m31853】灯要跟着他按下去那一刻亮：截屏 + 识图 + 生成要好几秒
+        pushHint('watch', '【在看】', 'task');
+      },
+      onEnd: () => {
+        // 兜底：成功时这盏已经在 show() 里灭了，这里只负责失败/提前 return 不留灯
+        dropHint('watch');
+      },
+      chatModelReady,
+      capture: async () => {
+        const fallbackBefore = captureStats.gdiFallbacks;
+        shotPath = await screenCapture.captureStill();
+        // ddagrab 卡住时 capture.ts 自己退回 gdigrab 再抓；这里记一笔，事后看得出「这次慢在哪」
+        if (captureStats.gdiFallbacks > fallbackBefore) {
+          noteLog('mind.log', 'look', `fallback=gdigrab (ddagrab 等了 ${captureStats.lastDdaMs}ms)`);
+        }
+      },
+      lastShot: () => shotPath,
+      liveContext,
+      mergeFlag: lookVisionWithChat,
+      modelSeesImages: lookModelSeesImages,
+      eyesReady: () => servicesProvider('main').eyes.available(),
+      eyesLook: ({ image, windowTitle }) =>
+        servicesProvider('main').eyes.look({ image, prompt: lookPrompt(windowTitle) }),
+      hold: holdLookForSpeech,
+      handoff: (detail, shot) => bridgeHandoff('look', detail, shot),
+      speak: (description, live, shot) => speakAboutScreen(description, live, 'look', shot),
+      bubble: statusBubble,
+    });
   };
   /**
    * 放一段音频（点「声音：说一句」时用）。
@@ -2609,94 +2255,39 @@ export function apply(ctx: any): void {
   let loudChild: { kill: () => void } | null = null;
   let loudFile = '';
   /**
-   * 正在播的那条（普通播放，含对话/陪伴/桥）：记它什么时候开的、最晚该在什么时候结束。
-   * 开新句前先看一眼，超过 deadline 还活着就当成卡死直接掐掉——不然它永远占着嗓子。
+   * 出声这一段搬去 voice/playback.ts（第 29 步）：常驻嗓子、三级退路、看门狗都在那边。
+   * 这里只给「怎么取配置 / 怎么留痕 / 现在第几代」三个口子，语义一字不动。
    */
-  let activePlay: {
-    child: { kill: () => void };
-    startedAtMs: number;
-    budgetMs: number;
-    /** 正在播的临时音频；打断时连它的停旗标一起清 */
-    file: string;
-    /** 淡出用的停旗标文件：写一下，播放器自己把音量降到 0 再收（哥哥 11-18 m27977） */
-    stopFile: string;
-  } | null = null;
-  /**
-   * 常驻嗓子：一个养着 MediaPlayer 的 PowerShell，每句只多 ~200ms（现起要 1.7 秒）。
-   * 起不来就 `ready === false`，播放退回 ffplay。
-   */
-  // 常驻嗓子起不来要留下痕迹（11-20：daemon 静默失败会让每句都退化成 1.5 秒的一次性播放器）
-  const voicePlayer = createVoicePlayer({ log: (line: string) => noteVoiceIssue(line) });
+  const voicePlayback = createPlayback({
+    userRoot,
+    speakOn: () => voiceSpeakOn(),
+    volume: () => voiceVolume(),
+    epochNo: () => epoch,
+    log: (line) => noteVoiceIssue(line),
+  });
   // 开机就预热常驻嗓子：不然第一句话要等 PowerShell 起来（1.5 秒），字和声就错开了
   ctx.effect(() => {
-    voicePlayer.warm();
+    voicePlayback.warm();
     return () => {
-      voicePlayer.dispose();
+      voicePlayback.dispose();
     };
   });
   /** 现在挂在屏幕上的那句气泡是谁写的（打断时要跟着收掉，别「没声音了字还挂着」）。 */
   let bubbleOwner: { petId: string; source: 'chat' | 'companion' } | null = null;
-  /** 陪伴刚说出口、还没真正出声的那句话（等 runSpeakClip 播放开始时写气泡） */
-  let companionPending: { text: string; image?: string } | null = null;
-  /** 兜底：1.5 秒还没等到 play，就把真话写出来（宁可晚一点，也不能没字） */
-  let companionFlush: ReturnType<typeof setTimeout> | null = null;
-  const clearCompanionPlaceholder = (): void => {
-    if (companionFlush !== null) {
-      clearTimeout(companionFlush);
-      companionFlush = null;
-    }
-  };
+  /** 陪伴那句「等出声再写」在 voice/late.ts。 */
   /** 立刻闭嘴：kill 正在播的那条 + 收掉它写的气泡（队列由 centerInterrupt 清）。 */
   const stopLoud = (bump = true): void => {
     if (bump) epoch += 1;
-    const playing = activePlay;
-    activePlay = null;
-    // 【汐儿 · 11-18 m27977】哥哥要「淡出，不要硬切」：系统播放器一边播一边看停旗标，
-    // 看到就把音量分 10 步降到 0；这里只负责写旗标，0.9 秒还没收再硬杀（播放器卡死那档）。
-    if (playing !== null && playing.stopFile !== '') {
-      try {
-        writeFileSync(playing.stopFile, '1');
-      } catch {
-        /* 写不进去就交给下面的兜底 */
-      }
-      const child = playing.child;
-      const late = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          /* 已经退了 */
-        }
-      }, 900);
-      late.unref?.();
-    } else {
-      try {
-        playing?.child.kill();
-      } catch {
-        /* 旧进程可能已经退了 */
-      }
-    }
+    // 停旗标淡出 + 0.9 秒硬杀都在 playback 里（第 29 步）
+    voicePlayback.stopActive();
     if (bubbleOwner !== null) {
       const owner = bubbleOwner;
       bubbleOwner = null;
       clearSayBubble(owner.petId, owner.source);
     }
   };
-  /**
-   * 播放卡死自愈（【汐儿 · 11-15】）：播放器进程死活不退时，嗓子就被一直占着。
-   * 开新句之前先检查：上一条超过它的看门狗 deadline 还活着 → 当它死了，掐掉、让位。
-   */
-  const healStuckPlay = (): void => {
-    if (activePlay === null) return;
-    const cost = Date.now() - activePlay.startedAtMs;
-    if (cost <= activePlay.budgetMs) return;
-    noteVoiceIssue(`heal stuck-play cost=${cost}ms budget=${activePlay.budgetMs}ms kill`);
-    try {
-      activePlay.child.kill();
-    } catch {
-      /* 已经退了 */
-    }
-    activePlay = null;
-  };
+  /** 播放卡死自愈：真身在 voice/playback.ts。 */
+  const healStuckPlay = voicePlayback.healStuck;
   /** 播放留痕：ffplay 的退出码与 stderr 以前被 stdio:'ignore' 吞掉，
    *  「有气泡没声音」在外面看不出任何痕迹。失败（或秒退）时写一行到 logs\mouth.log（tag=play）。
    *  【汐儿 · 11-10 m17532】哥哥同意加，只为定位，不改行为。 */
@@ -2733,7 +2324,7 @@ export function apply(ctx: any): void {
    *
    * 什么时候别用：陪伴的逐张笔记仍走 `logs/陪伴/<日期>.jsonl`（那是数据不是日志，要能被程序读回来）。
    */
-  const noteLog = (file: 'mouth.log' | 'sense.log' | 'mind.log', tag: string, line: string): void => {
+  const noteLog = (file: 'mouth.log' | 'sense.log' | 'mind.log' | 'watch.log', tag: string, line: string): void => {
     try {
       const dir = join(userRoot, 'logs');
       mkdirSync(dir, { recursive: true });
@@ -2842,205 +2433,8 @@ export function apply(ctx: any): void {
    * 放一段音频（仲裁中心内部专用；外面一律走 centerSay / centerPlayClip）。
    * 看门狗按音频时长算，卡住就掐；ffplay 起不来换 Windows 自带播放器。
    */
-  const playAudio = (audio: Uint8Array, mime: string, onStart?: () => void, atEpoch?: number): Promise<void> => {
-    return new Promise((resolve) => {
-      // 先看一眼上一条是不是已经卡死了：是就先掐掉，别让新的一句跟着排队等死（11-15）。
-      healStuckPlay();
-      // 【11-20 哥哥 m34789】说层静音：音频照合成，只是不播——气泡、日志、排队语义全不变，
-      //   「开始播」也要照常回调，否则气泡会一直等不到 show()。
-      if (!voiceSpeakOn()) {
-        noteVoiceIssue(`play-skip muted voice.speak=false bytes=${audio.byteLength}`);
-        try {
-          onStart?.();
-        } catch {
-          /* 同上：回调出错不影响收尾 */
-        }
-        resolve();
-        return;
-      }
-      // 合成途中被打断（代数变了）：这条已经过时，直接不播。
-      if (atEpoch !== undefined && atEpoch !== epoch) {
-        noteVoiceIssue(`play-skip stale-epoch epoch=${atEpoch} now=${epoch} bytes=${audio.byteLength}`);
-        resolve();
-        return;
-      }
-      let file = '';
-      // 「声音真的出来了」只回调一次：气泡要等语音**开始**才冒（哥哥 10-31 定）。
-      let started = false;
-      let settled = false;
-      let current: ReturnType<typeof spawn> | null = null;
-      /** 播放在看门狗：播放器卡死时到点掐掉，别让它一直占着嗓子（11-15 的那个 bug）。 */
-      let watchdog: ReturnType<typeof setTimeout> | null = null;
-      const clearWatchdog = (): void => {
-        if (watchdog !== null) {
-          clearTimeout(watchdog);
-          watchdog = null;
-        }
-      };
-      const fireStart = (): void => {
-        if (started) return;
-        started = true;
-        try {
-          onStart?.();
-        } catch {
-          /* 回调里出错不该把播放搞挂 */
-        }
-      };
-      /** 删播放用的临时音频：Windows 上播放器可能还握着句柄，删不掉就改名成 .tmp 留给下次启动清 */
-      const removeVoiceFile = (target: string): void => {
-        if (target === '') return;
-        try {
-          rmSync(target, { force: true });
-        } catch (error) {
-          try {
-            renameSync(target, `${target}.tmp`);
-          } catch {
-            noteVoiceIssue(
-              `voice-file 删不掉也改不了名 ${target} | ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }
-      };
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        clearWatchdog();
-        // 停旗标不清掉，下次同名字的文件（基本不会重名，但别留垃圾）
-        try {
-          rmSync(`${file}.stop`, { force: true });
-        } catch {
-          /* 没有就算了 */
-        }
-        if (activePlay !== null && (current === null || activePlay.child === current)) activePlay = null;
-        removeVoiceFile(file);
-        resolve();
-      };
-      try {
-        const dir = join(userRoot, 'voice');
-        mkdirSync(dir, { recursive: true });
-        file = join(dir, `say-${Date.now()}${mime === 'audio/wav' ? '.wav' : '.mp3'}`);
-        writeFileSync(file, audio);
-      } catch {
-        fireStart(); // 落盘都不成：气泡照常冒，只是没声音（声音是锦上添花）
-        resolve();
-        return;
-      }
-      /** 停旗标：系统播放器看到它就淡出收尾（打断用）。 */
-      const stopFile = `${file}.stop`;
-      const fallback = (): void => {
-        // 系统播放器起不来（个别机器没有 WPF 组件）——退回 ffplay，别一声不吭就没声。
-        const volume = voiceVolume();
-        const ffplayBin =
-          process.env.DSH_PET_FFPLAY?.trim() ||
-          (existsSync('D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe')
-            ? 'D:\\AI\\RVC\\工具\\ffmpeg\\ffplay.exe'
-            : 'ffplay');
-        noteVoiceIssue(`系统播放器起不来，改用 ffplay | ${mime} ${audio.length}B`);
-        run(
-          ffplayBin,
-          ['-nodisp', '-autoexit', '-loglevel', 'quiet', ...(volume < 100 ? ['-volume', String(volume)] : []), file],
-          'ffplay',
-        );
-      };
-      const expectedMs = audioDurationMs(audio);
-      const budgetMs = playbackWatchdogMs(expectedMs);
-      const run = (command: string, args: string[], via: string): void => {
-        // ffplay 起不来 → fallback() 会再调一次 run()：旧看门狗必须先清掉，
-        // 否则它到点会对已经退出的子进程开火，把新一轮播放的 finish() 提前触发（11-15 体检 B2）。
-        clearWatchdog();
-        const startedAtMs = Date.now();
-        let stderrText = '';
-        let failed = false;
-        const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-        current = child;
-        activePlay = { child, startedAtMs, budgetMs, file, stopFile };
-        // 「开始播」也留一行：卡死的时候至少能看出是「合成没出来」还是「合成出来了没播」。
-        noteVoiceIssue(
-          `start via=${via} ${mime} ${audio.length}B expected=${expectedMs}ms budget=${budgetMs}ms volume=${voiceVolume()}`,
-        );
-        // 看门狗：到点还活着就是卡死了，掐掉、收尾，别让嗓子一直被占（11-15）。
-        watchdog = setTimeout(() => {
-          noteVoiceIssue(`timeout via=${via} cost=${Date.now() - startedAtMs}ms expected=${expectedMs}ms kill`);
-          try {
-            child.kill();
-          } catch {
-            /* 已经退了 */
-          }
-          fireStart();
-          finish();
-        }, budgetMs);
-        child.stderr?.on('data', (chunk: Buffer) => {
-          if (stderrText.length < 800) stderrText += chunk.toString('utf8');
-        });
-        // ffplay 起进程到真的出声之间有一小段（开音频设备），180ms 是实测手感；
-        // 它就是「气泡晚一点点冒」的那个 delay —— 要让字和声音一起出现。
-        child.once('spawn', () => {
-          setTimeout(fireStart, VOICE_START_DELAY_MS);
-        });
-        child.on('error', (err: Error) => {
-          failed = true;
-          noteVoiceIssue(`error via=${via} ${err.message} | ${mime} ${audio.length}B`);
-          if (via === 'system') {
-            // 系统播放器起不来 → 退回 ffplay（11-15 外部用户报过没装 ffmpeg 的那类机器）
-            fallback();
-            return;
-          }
-          fireStart();
-          finish();
-        });
-        child.on('close', (code: number | null, signal: string | null) => {
-          if (failed) return;
-          const cost = Date.now() - startedAtMs;
-          if (code !== 0 || cost < 600) {
-            noteVoiceIssue(
-              `exit=${code ?? 'null'} via=${via} signal=${signal ?? '-'} cost=${cost}ms ${mime} ${audio.length}B ` +
-                `file=${file} stderr=${stderrText.replace(/\s+/g, ' ').trim().slice(0, 300)}`,
-            );
-          }
-          finish();
-        });
-      };
-      // 【汐儿 · 11-18 m27977】首选**常驻**的嗓子（core/voice-player.ts）：
-      // 它一直养着一个 MediaPlayer，每句只多 ~200ms；现起 PowerShell 要 1.7 秒，
-      // 每句都慢这么多，字和声就彻底错开了。它能一边播一边降音量，打断才是「淡出」。
-      // 常驻进程没起来（个别机器没有 WPF）→ 退回 ffplay：有声音比淡出要紧。
-      if (voicePlayer.ready && audio.length > 0) {
-        clearWatchdog();
-        const startedAtMs = Date.now();
-        // 常驻嗓子的「子进程」就是这个播放器本身：stopLoud 调 child.kill() 即 `voicePlayer.stop()`
-        activePlay = { child: { kill: () => voicePlayer.stop() }, startedAtMs, budgetMs, file, stopFile };
-        noteVoiceIssue(
-          `start via=daemon ${mime} ${audio.length}B expected=${expectedMs}ms budget=${budgetMs}ms volume=${voiceVolume()}`,
-        );
-        watchdog = setTimeout(() => {
-          noteVoiceIssue(`timeout via=daemon cost=${Date.now() - startedAtMs}ms expected=${expectedMs}ms stop`);
-          voicePlayer.stop();
-          fireStart();
-          finish();
-        }, budgetMs);
-        void voicePlayer
-          .play(file, voiceVolume(), () => setTimeout(fireStart, VOICE_START_DELAY_MS))
-          .then((result) => {
-            if (!result.ok) {
-              noteVoiceIssue(`daemon 播不出来，改用 ffplay | ${mime} ${audio.length}B`);
-              fallback();
-              return;
-            }
-            noteVoiceIssue(
-              `exit=0 via=daemon faded=${result.faded} cost=${result.endedAtMs - startedAtMs}ms ${mime} ${audio.length}B`,
-            );
-            finish();
-          })
-          .catch((error: unknown) => {
-            noteVoiceIssue(`daemon 出错 ${error instanceof Error ? error.message : String(error)}`);
-            finish();
-          });
-        return;
-      }
-      const sys = systemPlayerCommand(file, mime, voiceVolume(), stopFile);
-      run(sys.command, sys.args, 'system');
-    });
-  };
+  /** 播一段音频：真身搬去 voice/playback.ts（第 29 步），这里只留别名给仲裁中心两处 await。 */
+  const playAudio = voicePlayback.play;
   /**
    * 念一句（气泡链路的「出声」版）：嗓子没配好就静默返回 false，绝不弹报错——
    * 哥哥 10-30 定：「不要出现因为没有接嗓子而出现的报错」。
@@ -3089,6 +2483,17 @@ export function apply(ctx: any): void {
     dropHint('ear');
     return 'idle';
   };
+  const sayBubble = createSayBubble({
+    writeSay: (petId, payload, path) => core.writeSay(petId, payload, path),
+    clearSay: (petId, path) => core.clearSay(petId, path),
+    companionSay: (petId, payload) =>
+      servicesProvider('main').bubble.say({ petId, ...payload, source: 'companion' }),
+    companionClear: (petId) => servicesProvider('main').bubble.clear(petId),
+    earPhaseNow,
+    now: Date.now,
+    note: noteBubble,
+    trace,
+  });
   /**
    * 【汐儿 · 11-16 夜 m24648】哥哥说「听话之后、说话之前还是会闪一秒【在想】」。
    * 原因：短句两秒就出话，提示层刚亮就灭，肉眼看就是闪一下。
@@ -3117,76 +2522,27 @@ export function apply(ctx: any): void {
     // 【汐儿 · 11-16 晚 m24151】哥哥看到「头顶气泡 + 提示气泡」两个一起挂：
     // 头顶那个是听.py 自己写的「我在听…（再按一下停）」（60 秒），和我们的提示层重复。
     // 一进入「在听 / 在想」，就把头顶气泡收掉，只留提示层那一行。
-    if (phase !== 'idle') {
-      try {
-        state.writePet('main', 'say', { clear: true });
-      } catch {
-        /* 收不掉就算了，不能因为收气泡把嗓子搞挂 */
-      }
-    }
+    if (phase !== 'idle') sayBubble.clearMain();
   };
   /** 在听或在想：别的声音让路（manual/urgent 例外） */
   const earMuted = (): boolean => earPhaseNow() !== 'idle';
-  /** 【汐儿 · 11-20 m30910】主气泡的「占位权」：碎碎念（1 级）不许盖掉陪伴/一眼看（2~3 级）刚写的那句。
-   * 记一句写到什么时候为止，过了就不管。 */
-  let sayBubbleGuard: { level: number; until: number } | null = null;
-  const markSayGuard = (level: number, duration: number | undefined): void => {
-    sayBubbleGuard = { level, until: Date.now() + Math.max(1_500, duration ?? 6_000) };
-  };
-  const writeSayBubble = (
-    petId: string,
-    source: 'chat' | 'companion',
-    payload: {
-      text: string;
-      image?: string;
-      duration?: number;
-      imageDuration?: number;
-      /** 谁写的：3 = 对话，2 = 陪伴/一眼看，1 = 碎碎念（默认按 source 推） */
-      level?: number;
-      /** 第三方投喂用：常驻气泡 / 配一段动画（原 /services/bubble 的 sticky / anim） */
-      sticky?: boolean;
-      anim?: string;
-    },
-  ): void => {
-    // 【汐儿 · 11-17 m24756】主气泡**只装她说的话**：只在正在录音那几秒让位。
-    // 等待反馈是「状态」，交给副气泡【在想】，不许往主气泡塞占位词。
-    if (earPhaseNow() === 'listen') return;
-    const level = payload.level ?? (source === 'companion' ? 2 : 3);
-    if (source === 'companion') {
-      void servicesProvider('main')
-        .bubble.say({ petId, text: payload.text, duration: payload.duration, source: 'companion' })
-        .catch(() => {});
-      markSayGuard(level, payload.duration);
-      return;
-    }
-    state.writePet(petId, 'say', payload);
-    markSayGuard(level, payload.duration);
-  };
+  /** 气泡策略的实身搬去 say/bubble.ts；这里只留名字给 companionLate / 路由 / 陪伴。 */
+  const { writeSayBubble, writeSayNow, clearSayBubble } = sayBubble;
 
   /**
-   * 主气泡的唯一写入入口（第二批细化：`mouth` 接管之前先收口）。
-   * 全身体只有这里能碰 `pets.<id>.say` —— 碎碎念、say-loud 表情包这些「不等声音」的写法都走它。
-   * 以后接进 `mouth.ts` 时，只需要把这一处换成 `mouth.show()`，别处一个都不用动。
+   * 「等音频真的开始，再把这句话写出来」：真身在 voice/late.ts（陪伴那条线的占位状态机）。
+   * 宿主只管把「写出去」接到 writeSayBubble、把留痕接到 noteBubble。
    */
-  const writeSayNow = (petId: string, payload: Record<string, unknown>, level = 1): void => {
-    // 【汐儿 · 11-20 m30910】碎碎念不许盖掉她刚说的话：低级别让位给还在显示的高级别气泡
-    if (level < 2 && sayBubbleGuard !== null && Date.now() < sayBubbleGuard.until && sayBubbleGuard.level > level) {
-      noteBubble(`skip-now pet=${petId} level=${level} busy=${sayBubbleGuard.level}`);
-      return;
-    }
-    state.writePet(petId, 'say', payload as never);
-    noteBubble(`write-now pet=${petId} text=${String(payload.text ?? '').slice(0, 20)}`);
-  };
+  const companionLate = createLateBubble({
+    write: (pending) =>
+      writeSayBubble(
+        'main',
+        'companion',
+        pending.image === undefined ? { text: pending.text } : { text: pending.text, image: pending.image },
+      ),
+    note: (line) => noteBubble(line),
+  });
 
-  /** 收掉一句气泡（打断 / 卡死时用）：声音没了，字不该还挂着 */
-  const clearSayBubble = (petId: string, source: 'chat' | 'companion'): void => {
-    try {
-      if (source === 'chat') state.writePet(petId, 'say', { clear: true });
-      else void servicesProvider('main').bubble.clear(petId).catch(() => {});
-    } catch {
-      /* 收不掉就算了，不能因为收气泡把嗓子搞挂 */
-    }
-  };
   /** 读 voice 段里的一个数字（音量 / 秒 / 毫秒），坏值回默认（哥哥 11-15 要能在设置页调） */
   const voiceNumber = (key: string, fallback: number, min: number, max: number): number => {
     const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
@@ -3233,243 +2589,70 @@ export function apply(ctx: any): void {
   const cardInjectCount = (): number => sectionInt('context', 'cardInject', CARD_INJECT, 1, 20);
 
   /**
-   * 合成一句（带体积校验）：极短句（一个字）SAPI 会合成出 46 字节的空 wav（只有文件头），
-   * 合成完先量大小，太小重试一次。
-   *
-   * 【汐儿 · 11-20 半流式】从 runSpeakTextInner 里提出来，好让「提前合成」和「播放」共用同一个入口。
+   * 合成一句 / 提前合成池：真身在 `say/synth.ts`（模块化第 50 步）。
+   * 池子自带过期与「同一句只跑一次」，这里只把嗓子和两条留痕接进去。
    */
-  const synthLine = async (line: string): Promise<{ audio: Uint8Array; mime: string } | null> => {
-    const attempt = async (): Promise<{ audio: Uint8Array; mime: string } | null> => {
-      try {
-        const said = await servicesProvider('main').voice.speak({ text: line });
-        if (!said || said.audio.byteLength < 2000) {
-          noteVoiceIssue(`synth-thin bytes=${said?.audio.byteLength ?? 0} say=${line.slice(0, 24)}`);
-          return null;
-        }
-        return said;
-      } catch {
-        return null;
-      }
-    };
-    return (await attempt()) ?? (await attempt());
-  };
+  const synthCache = createSynthCache({
+    speak: async (text) => {
+      const said = await servicesProvider('main').voice.speak({ text });
+      return { audio: said.audio, mime: said.mime };
+    },
+    ready: () => servicesProvider('main').voice.available().ready,
+    note: (line) => noteLog('mouth.log', 'warm', line),
+    issue: (line) => noteVoiceIssue(line),
+  });
+  /** 喊一声「这句先合成着」（对话流式生成时首句先定型就预热） */
+  const warmSynth = synthCache.warm;
 
   /**
-   * 提前合成的池子：key = 句子文本，value = 已经在跑的那次合成。
-   *
-   * 【汐儿 · 11-20 半流式】生成还是流式的，第一句在整段生成完之前就定型了；
-   * 先开跑合成，等播放侧来取时多半已经好了——这一两秒就是这么省下的。
+   * 念一段话：**一句话一个气泡，按句依次冒**（哥哥 11-01）。
+   * 顺序 / 让位 / 失败整段写出 都在 `say/loop.ts`（模块化第 50 步）；
+   * 这里只把宿主的本事（写气泡、留痕、代数、播放、进卷）接进去。
    */
-  const synthWarm = new Map<string, { at: number; job: Promise<{ audio: Uint8Array; mime: string } | null> }>();
-  const SYNTH_WARM_TTL_MS = 60_000;
-  const pruneWarmSynth = (): void => {
-    const now = Date.now();
-    for (const [key, hit] of synthWarm) {
-      if (now - hit.at > SYNTH_WARM_TTL_MS) synthWarm.delete(key);
-    }
-  };
-  /** 喊一声「这句先合成着」：同一句只跑一次，重复喊不重来 */
-  const warmSynth = (line: string): void => {
-    const trimmed = String(line ?? '').trim();
-    if (trimmed === '') return;
-    // 嗓子没接上就别预热：播放侧也不会合成，提前跑纯属白花 CPU
-    if (!servicesProvider('main').voice.available().ready) return;
-    pruneWarmSynth();
-    if (synthWarm.has(trimmed)) return;
-    noteLog('mouth.log', 'warm', `start chars=${trimmed.length} say=${trimmed.slice(0, 24)}`);
-    synthWarm.set(trimmed, { at: Date.now(), job: synthLine(trimmed) });
-  };
-  /** 播放侧取货：取到就从池子里拿掉（同一句只享受一次提前合成） */
-  const takeWarmSynth = (line: string): Promise<{ audio: Uint8Array; mime: string } | null> | undefined => {
-    const trimmed = String(line ?? '').trim();
-    const hit = synthWarm.get(trimmed);
-    if (hit === undefined) {
-      noteLog('mouth.log', 'warm', `miss chars=${trimmed.length} say=${trimmed.slice(0, 24)}`);
-      return undefined;
-    }
-    noteLog('mouth.log', 'warm', `hit waited=${Date.now() - hit.at}ms chars=${trimmed.length}`);
-    synthWarm.delete(trimmed);
-    return hit.job;
-  };
-
-  /**
-   * 念一段话（仲裁中心内部专用）：**一句话一个气泡，按句依次冒**（哥哥 11-01）。
-   *
-   * 规矩：
-   * - 每句独立合成、独立播放、独立气泡；气泡时长 = 该句音频 + 2 秒尾巴。
-   * - 句与句之间至少隔 `SAY_GAP_MS`：`waitSpeakGap()` 在每句**起念前**统一补。
-   * - 代数（`epoch`）变了就整段让位：新的一句进来，旧回复剩下的句子直接不念。
-   * - 配图挂最后一句：说完最后一句再出表情，不会抢在话前面。
-   * - 嗓子没配好：整段当一个普通气泡写出去（不能因为没嗓子就不让人看见字）。
-   */
-  const runSpeakText = async (spec: SpeakSpec, myEpoch: number): Promise<SpeakOutcome> => {
-    // 【汐儿 · 11-20 m30910】【在说】改成**声音真的起来那一刻**才挂（原来在合成前就挂，
-    // 合成要 1.5~3 秒，看起来就是「提示先冒、声音后到」，哥哥说延迟高）。
-    try {
-      return await runSpeakTextInner(spec, myEpoch);
-    } finally {
-      dropHint('say');
-    }
-  };
-
-  const runSpeakTextInner = async (spec: SpeakSpec, myEpoch: number): Promise<SpeakOutcome> => {
-    const petId = spec.petId;
-    const source: 'chat' | 'companion' = spec.source === 'chat' ? 'chat' : 'companion';
-    const { text, image } = spec;
-    if (!spec.voice) {
-      writeSayBubble(petId, source, image === undefined ? { text } : { text, image });
-      return { ok: true };
-    }
-    const sentences = splitSentences(text);
-    const voice = servicesProvider('main').voice.available();
-    if (!voice.ready) {
-      // 【汐儿 · 11-10】嗓子没接上：这句只会变成字，留痕好查「有气泡没声音」
-      noteVoiceIssue(`synth-skip voice-not-ready pet=${petId} src=${source} chars=${text.length} say=${text.slice(0, 24)}`);
-      writeSayBubble(petId, source, image ? { text, image } : { text });
-      return { ok: true };
-    }
-    // 【汐儿 · 11-15 23:20】串行合成、首句优先：并发会把嗓子堵死（实测首句等了 21.7 秒）。
-    // 链上第一个就是第一句，后面排着队合成；念到哪、合成到哪，不抢。
-    let synthChain: Promise<unknown> = Promise.resolve();
-    const jobs = sentences.map((line, i) => {
-      // 首句最可能已经被「提前合成」接走了：直接等它，不排到链子尾巴上
-      const warm = i === 0 ? takeWarmSynth(line) : undefined;
-      const task = warm ?? synthChain.then(() => synthLine(line));
-      // 后面的句子串在首句（哪怕是提前起跑的那次）之后，避免两句同时合成把嗓子堵住
-      synthChain = task.then(
-        () => undefined,
-        () => undefined,
-      );
-      return task;
-    });
-    for (let i = 0; i < sentences.length; i += 1) {
-      if (myEpoch !== epoch) {
-        noteVoiceIssue(`synth-skip superseded epoch=${myEpoch} now=${epoch} i=${i}/${sentences.length} pet=${petId}`);
-        return { ok: false, interrupted: true };
-      }
-      const line = sentences[i];
-      const isLast = i === sentences.length - 1;
-      const said = await jobs[i];
-      if (!said) {
-        // 合成失败是「有气泡没声音」的头号嫌疑，必须留痕；剩下的字一次写出去。
-        // 【11-18】嗓子打结：先让她说一句人话，再把剩下的字留给气泡
-        writeSayBubble(petId, source, { text: '嗓子打结了，我先写给你看。', duration: 2_000 });
-        noteVoiceIssue(`synth-failed pet=${petId} src=${source} i=${i}/${sentences.length} say=${line.slice(0, 24)}`);
-        if (myEpoch === epoch) {
-          const left = sentences.slice(i).join('');
-          writeSayBubble(petId, source, isLast && image ? { text: left, image } : { text: left });
-          bubbleOwner = { petId, source };
-        }
-        return { ok: true };
-      }
-      const duration = Math.max(3000, audioDurationMs(said.audio) + VOICE_TAIL_MS);
-      // 真的要出声了：保底闸从「合成 30 秒」换成「音频时长 + 3 秒」，重新计时（哥哥 11-15）
-      spec.onPlayStart?.(audioDurationMs(said.audio));
-      await waitSpeakGap();
-      if (myEpoch !== epoch) {
-        noteVoiceIssue(`synth-skip superseded-after-gap epoch=${myEpoch} now=${epoch} i=${i}/${sentences.length} pet=${petId}`);
-        return { ok: false, interrupted: true };
-      }
-      // 气泡等语音**开始**才冒（哥哥 10-31 定），时长 = 音频 + 2 秒尾巴。
-      let shown = false;
-      const show = (): void => {
-        if (shown) return;
-        shown = true;
-        dropHint('think');
-        // 她开口了：在听 / 在想到此为止（不撤的话那行会一直挂着）
-        setEarPhase('idle');
-        if (myEpoch !== epoch) {
-          noteBubble(`skip superseded epoch=${myEpoch} now=${epoch} i=${i}/${sentences.length} pet=${petId} src=${source} chars=${line.length}`);
-          return;
-        }
-        bubbleOwner = { petId, source };
-        // 【汐儿 · 11-20 m30910】声音起来了才挂【在说】（和气泡同一个起点）
-        // 【11-20 m31853】同时把「在看」撤掉：她已经在说了，屏幕上不该再挂着「正在看」。
-        dropHint('watch');
-        if (spec.text.trim() !== '') pushHint('say', '【在说】', 'task');
-        // 【汐儿 · 11-18 m27977】上下文两边同步：她**真说出口**的每句话都在这一刻进卷。
-        // 以前只有对话那条路记一次整段（chatWithPet），陪伴 / 一眼看 / 说一句说的话一句都不进卷，
-        // 结果她在陪伴里刚说完什么，转头聊天完全不知道 —— 哥哥说的「会说重复的话」就是这么来的。
-        void sessionRef
-          ?.append({ kind: 'said', text: line })
-          .catch(() => undefined);
-        writeSayBubble(
-          petId,
-          source,
-          isLast && image
-            ? { image, imageDuration: MEME_SHOW_MS, text: line, duration }
-            : { text: line, duration },
-        );
-        noteBubble(`write pet=${petId} src=${source} i=${i}/${sentences.length} chars=${line.length} dur=${duration}ms image=${image ?? '-'}`);
-      };
-      await playAudio(said.audio, said.mime, show, myEpoch);
-      if (!shown) {
-        noteBubble(`fallback no-start-callback pet=${petId} src=${source} chars=${line.length} dur=${duration}ms`);
-        show();
-      }
-      markSpeakEnd();
-    }
-    return myEpoch === epoch ? { ok: true } : { ok: false, interrupted: true };
-  };
+  const speakLoop = createSpeakLoop({
+    epoch: () => epoch,
+    voiceReady: () => servicesProvider('main').voice.available().ready,
+    synth: synthCache,
+    writeBubble: (petId, source, bubble) => {
+      writeSayBubble(petId, source, bubble);
+    },
+    gap: () => waitSpeakGap(),
+    markEnd: () => markSpeakEnd(),
+    play: (audio, mime, onStart, atEpoch) => playAudio(audio, mime, onStart, atEpoch),
+    split: (text) => splitSentences(text),
+    audioMs: (audio) => audioDurationMs(audio),
+    issue: (line) => noteVoiceIssue(line),
+    noteBubble: (line) => noteBubble(line),
+    beforeShow: () => {
+      dropHint('think');
+      setEarPhase('idle');
+    },
+    showHint: (line) => {
+      dropHint('watch');
+      if (line.trim() !== '') pushHint('say', '【在说】', 'task');
+    },
+    claimOwner: (petId, source) => {
+      bubbleOwner = { petId, source };
+    },
+    recordSaid: (line) => {
+      void sessionRef?.append({ kind: 'said', text: line }).catch(() => undefined);
+    },
+    finishHint: () => dropHint('say'),
+    tailMs: VOICE_TAIL_MS,
+    memeMs: MEME_SHOW_MS,
+  });
+  /** 念一段话（仲裁中心内部专用；外面一律走 centerSay / centerPlayClip） */
+  const runSpeakText = speakLoop.runText;
 
   // ===================== 嗓子仲裁（哥哥 11-15 定；纯函数在 core/speak-center.ts） =====================
   // 五条出声路径全部归到这里：对话 / 陪伴 / 一眼看 / 碎碎念 / 菜单说一句 / 桥的 say-loud。
   // ① 同一时刻只有一条在响；② 手动动作是 urgent：掐掉正在播的、清空队列；
   // ③ 排队超过 SPEAK_EXPIRE_MS（15 秒，设置页「排队过期」可调）作废；④ 每条 job 有上限（音频时长+5s，不知道时长按字数估，封顶 60s）；
   // ⑤ 语音 + 气泡 + 表情包是同一个 job，一起排队、一起收尾。
-  interface SpeakOutcome {
-    ok: boolean;
-    message?: string;
-    /** 被后来的人打断了（声音没念完、气泡没冒完） */
-    interrupted?: boolean;
-  }
-  interface SpeakSpec {
-    key: string;
-    priority: SpeakPriority;
-    kind: 'say' | 'clip';
-    text: string;
-    image?: string;
-    /** 要不要出声；false = 只冒泡（陪伴的独立开关走这里） */
-    voice: boolean;
-    /** 嗓子不可用 / 只冒泡时的气泡时长 */
-    fallbackMs: number;
-    source: 'chat' | 'companion' | 'dsh';
-    petId: string;
-    /** clip 专用：已经合成好的音频 */
-    audio?: Uint8Array;
-    mime?: string;
-    /** clip 的音频时长（毫秒），用来算上限 */
-    audioMs?: number;
-    /** 播放真的开始时回调（写气泡） */
-    onStart?: () => void;
-    /** clip 专用：播放开始时写进气泡的文字（陪伴的自动出声走这里，和声音同一个起点） */
-    bubbleText?: string;
-    /** clip 专用：气泡里一起显示的表情包 */
-    bubbleImage?: string;
-    /** 真的开始出声：把保底闸换成「音频时长 + 3 秒」重新计 */
-    onPlayStart?: (audioMs: number) => void;
-    /** 新请求进来时把排着的、key 以此开头的旧请求踢掉（对话顶掉旧对话） */
-    replacePrefix?: string;
-    settle?: (outcome: SpeakOutcome) => void;
-  }
-  let speakJobSeq = 0;
   /** 代数：每次真的开新 job 或被打断都 +1。在途的回调一看代数变了就闭嘴（取代旧的 saySeq / loudEpoch） */
   let epoch = 0;
-  let speakActive: SpeakSpec | null = null;
-  let speakQueue: SpeakJob[] = [];
-  const speakSpecs = new Map<string, SpeakSpec>();
-  /**
-   * 【汐儿 · 11-16 体检 B1】**丢掉一个还没轮到的任务时必须兑现它的 Promise**。
-   * 原来四条丢弃路径（过期 / 被同类顶掉 / 队列满 / 手动打断）只 `speakSpecs.delete()`，
-   * 于是 `await sayWithVoice(...)`、`await centerSay(...)`、`await speakOnce()` 永远挂着，
-   * 桥的 `POST /say` 也就永远不回包。凡是「任务离队」，一律走这里。
-   */
-  /** 取出一个轮到的任务：离开排队表，但**不算丢**——它马上要播，Promise 由播完那边兑现。 */
-  const takeSpeakSpec = (key: string): SpeakSpec | undefined => {
-    const spec = speakSpecs.get(key);
-    speakSpecs.delete(key);
-    return spec;
-  };
+  // 【11-26 模块化第二步】speakActive / speakQueue / speakSpecs 连同排队那一套都搬去了 say/pump.ts，
+  // 这里只留接线（speakCenter），开念 / 保底闸 / 打断都在 say/center.ts。
   /**
    * 【11-18 待办第 1 条】「想说没说」的账。
    * `sessionStore` 在这个函数后面才建（读音如卷要等数据目录就位），所以先留一个晚绑定的引用；
@@ -3490,189 +2673,72 @@ export function apply(ctx: any): void {
     void store.append({ kind: 'thought', text, at: nowMs }).catch(() => {});
     noteSpeak(`thought reason=${reason} chars=${Array.from(text).length}`);
   };
-  const dropSpeakJob = (key: string, outcome: SpeakOutcome): void => {
-    const gone = speakSpecs.get(key);
-    if (gone === undefined) return;
-    speakSpecs.delete(key);
-    noteSpeak(`drop key=${key} reason=${outcome.message ?? (outcome.interrupted === true ? 'interrupted' : 'dropped')}`);
-    // 丢掉的句子记一笔「想说没说」（只有 high 以上才记，碎碎念天天被丢，记了是噪音）
-    rememberThought(gone, outcome.message ?? (outcome.interrupted === true ? 'interrupted' : undefined));
-    try {
-      gone.settle?.(outcome);
-    } catch {
-      /* 回调出错不该把队列搞挂 */
-    }
-  };
-  const speakBusy = (): boolean => speakActive !== null;
-  const asJob = (spec: SpeakSpec): SpeakJob => ({
-    key: spec.key,
-    priority: spec.priority,
-    // 【汐儿 · 11-15 22:40 修复】这里原来写死 0，于是每个任务一进队列就被 expirePending 判成
-    // 「等了 1.79e12 毫秒」当场作废 —— 表现是「重启后没声音、什么功能都没生效」。
-    enqueuedAt: Date.now(),
-    kind: spec.kind,
-    text: spec.text,
-    chars: Array.from(spec.text).length,
-  });
+  /**
+   * 没轮到的过期句子攒在这儿，并进下一句（哥哥 11-15 23:16：超时把信息带进下一句话）。
+   * 【11-26 模块化第一步】这段纯状态搬去 `say/carry.ts`，这里只留两个薄函数给调用点用。
+   */
+  const speakCarry = createSpeakCarry(undefined, (chars) => noteVoiceIssue('carry chars=' + String(chars)));
+  const carrySpeak = (text: string): void => speakCarry.add(text);
+  const takeSpeakCarry = (): string => speakCarry.take();
 
-  /** 没轮到的过期句子攒在这儿，并进下一句（哥哥 11-15 23:16：超时把信息带进下一句话） */
-  let speakCarry = '';
-  const carrySpeak = (text: string): void => {
-    const trimmed = text.trim();
-    if (trimmed === '') return;
-    const merged = speakCarry === '' ? trimmed : speakCarry + ' ' + trimmed;
-    speakCarry = Array.from(merged).slice(-120).join('');
-    noteVoiceIssue('carry chars=' + Array.from(speakCarry).length);
-  };
-  const takeSpeakCarry = (): string => {
-    const text = speakCarry;
-    speakCarry = '';
-    return text;
-  };
-
-  const pumpSpeak = (): void => {
-    if (speakActive !== null) return;
-    const now = Date.now();
-    const { keep, expired } = expirePending(speakQueue, now, voiceStaleMs());
-    if (expired.length > 0) {
-      for (const gone of expired) {
-        dropSpeakJob(gone.key, { ok: false, message: 'expired' });
-        noteVoiceIssue(`expire key=${gone.key} priority=${gone.priority} waited=${now - gone.enqueuedAt}ms`);
-        // 作废不等于白丢：内容攒起来并进下一句（哥哥 11-15）
-        if (gone.kind === 'say') carrySpeak(gone.text);
-      }
-      speakQueue = keep;
-    }
-    const picked = pickNext(speakQueue);
-    if (picked.next === undefined) return;
-    speakQueue = picked.rest;
-    const spec = takeSpeakSpec(picked.next.key);
-    if (spec === undefined) {
-      pumpSpeak();
-      return;
-    }
-    speakActive = spec;
-    epoch += 1;
-    const myEpoch = epoch;
-    const startedAt = Date.now();
-    // 【汐儿 · 11-15 23:20】保底闸分两段（哥哥定）：合成阶段 30 秒；开始出声后改成音频时长 + 3 秒。
-    let budget = SYNTH_GUARD_MS;
-    noteVoiceIssue(
-      `start key=${spec.key} priority=${spec.priority} kind=${spec.kind} chars=${spec.text.length} epoch=${myEpoch} budget=${budget}ms`,
-    );
-    noteSpeak(
-      `start key=${spec.key} priority=${spec.priority} kind=${spec.kind} chars=${Array.from(spec.text).length} epoch=${myEpoch} budget=${budget}ms`,
-    );
-    let settled = false;
-    const done = (outcome: SpeakOutcome): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(guard);
-      if (speakActive !== null && speakActive.key === spec.key) speakActive = null;
+  /**
+   * 说话仲裁中心（模块化第 51 步）：五条出声路径全部归到 `say/center.ts` ——
+   * 造 spec / 入队 / 开念 / 保底闸 / 打断都在那边；排队状态机在 `say/pump.ts`。
+   * 宿主只提供「本事」：念（say/loop.ts）、播（voicePlayback）、写气泡、留痕、进卷。
+   */
+  const speakCenter = createSpeakCenter({
+    epoch: () => epoch,
+    bump: () => {
+      epoch += 1;
+      return epoch;
+    },
+    expireMs: () => voiceStaleMs(),
+    queueMax: () => mouthQueueMax(),
+    earMuted: () => earMuted(),
+    takeCarry: takeSpeakCarry,
+    carry: carrySpeak,
+    drop: (spec, outcome, reason) => {
+      rememberThought(spec, outcome.message ?? reason);
+    },
+    textJob: (spec, myEpoch) => runSpeakText(spec, myEpoch),
+    stopLoud: () => {
+      stopLoud(false);
+    },
+    markEnd: () => {
       markSpeakEnd();
-      noteVoiceIssue(
-        `finish key=${spec.key} ok=${outcome.ok} interrupted=${outcome.interrupted === true} cost=${Date.now() - startedAt}ms`,
-      );
-      noteSpeak(
-        `finish key=${spec.key} ok=${outcome.ok} interrupted=${outcome.interrupted === true} cost=${Date.now() - startedAt}ms message=${outcome.message ?? ''}`,
-      );
-      try {
-        spec.settle?.(outcome);
-      } catch {
-        /* 回调出错不该把队列搞挂 */
-      }
-      // 【11-18 缺口①】换卷检查放在这里，不是「聊天说完才查」——
-      // 陪伴 / 一眼看 / 碎碎念的发言也进卷，只在聊天里查会漏掉它们，卷会一直涨。
-      if (spec.kind === 'say') void sessionRef?.rollIfNeeded().catch(() => undefined);
-      pumpSpeak();
-    };
-    const onGuard = (): void => {
-      if (speakActive === null || speakActive.key !== spec.key) return;
-      noteVoiceIssue(`speak-stuck key=${spec.key} over ${budget}ms force-release`);
-      noteSpeak(`drop key=${spec.key} reason=stuck budget=${budget}ms`);
-      stopLoud();
-      speakActive = null;
-      done({ ok: false, message: 'stuck' });
-    };
-    let guard = setTimeout(onGuard, budget);
-    /** 出声时重计保底闸（合成慢不该连累长句） */
-    const armGuard = (audioMs: number): void => {
-      budget = playGuardMs(audioMs);
-      clearTimeout(guard);
-      guard = setTimeout(onGuard, budget);
-      noteVoiceIssue(`play-start key=${spec.key} audio=${Math.round(audioMs)}ms budget=${budget}ms`);
-    };
-    spec.onPlayStart = armGuard;
-    const run = spec.kind === 'clip' ? runSpeakClip(spec, myEpoch) : runSpeakText(spec, myEpoch);
-    void run.then(done).catch((error) => {
-      done({ ok: false, message: error instanceof Error ? error.message : String(error) });
-    });
-  };
-
-  /** 收下一条：替换同类旧请求 → 仲裁 → 入队 → 试着开念 */
-  const enqueueSpeak = (spec: SpeakSpec): Promise<SpeakOutcome> => {
-    if (spec.replacePrefix !== undefined && spec.replacePrefix !== '') {
-      for (let i = speakQueue.length - 1; i >= 0; i -= 1) {
-        if (speakQueue[i].key.startsWith(spec.replacePrefix)) {
-          dropSpeakJob(speakQueue[i].key, { ok: false, message: 'replaced' });
-          speakQueue.splice(i, 1);
-        }
-      }
-    }
-    const decision = admitSpeak(
-      speakActive === null ? null : asJob(speakActive),
-      speakQueue,
-      asJob(spec),
-      mouthQueueMax(),
-    );
-    if (!decision.accepted) {
-      debugTrace(`[speak] 丢掉 ${spec.key}：${decision.reason ?? 'unknown'}`);
-      noteSpeak(`reject key=${spec.key} priority=${spec.priority} reason=${decision.reason ?? 'unknown'}`);
-      return Promise.resolve({ ok: false, message: decision.reason ?? 'dropped' });
-    }
-    for (const gone of decision.dropped) dropSpeakJob(gone.key, { ok: false, message: 'queue-full' });
-    speakQueue = decision.queue;
-    return new Promise<SpeakOutcome>((resolve) => {
-      speakSpecs.set(spec.key, { ...spec, settle: resolve });
-      pumpSpeak();
-    });
-  };
-
+    },
+    play: (audio, mime, onStart, atEpoch) => playAudio(audio, mime, onStart, atEpoch),
+    writeBubble: (petId, source, bubble) => {
+      writeSayBubble(petId, source, bubble);
+    },
+    clearBubble: (petId, source) => {
+      clearSayBubble(petId, source);
+    },
+    noteBubble: (line) => {
+      noteBubble(line);
+    },
+    audioMs: (audio) => audioDurationMs(audio),
+    tailMs: VOICE_TAIL_MS,
+    roll: () => {
+      void sessionRef?.rollIfNeeded().catch(() => undefined);
+    },
+    issue: (line) => {
+      noteVoiceIssue(line);
+    },
+    note: (line) => {
+      noteSpeak(line);
+    },
+  });
+  /** 有没有一条正在念（同一时刻只许一条） */
+  const speakBusy = (): boolean => speakCenter.busy();
   /** 说一句（对话 / 陪伴 / 一眼看 / 碎碎念共用）：排队，不叠音；气泡跟着语音走 */
-  const centerSay = (req: {
-    text: string;
-    image?: string;
-    voice?: boolean;
-    priority?: SpeakPriority;
-    source?: 'chat' | 'companion' | 'dsh';
-    petId?: string;
-    fallbackMs?: number;
-    replacePrefix?: string;
-  }): Promise<SpeakOutcome> => {
-    if (req.text.trim() === '') return Promise.resolve({ ok: true });
-    // 在听 / 在想的时候，陪伴、一眼看、碎碎念都别出声（回话本身不受影响：那时状态已经撤了）
-    if (earMuted() && (req.priority ?? 'normal') !== 'urgent') return Promise.resolve({ ok: false, message: 'ear-busy' });
-    const priority = req.priority ?? 'normal';
-    // 上一句没轮到的，并到这一句前面一起说（urgent 是手动动作，不背旧账）
-    const carried = priority === 'urgent' ? '' : takeSpeakCarry();
-    const text = carried === '' ? req.text : carried + ' ' + req.text;
-    const source = req.source ?? 'chat';
-    const prefix =
-      priority === 'urgent' ? 'manual' : priority === 'high' ? 'look' : source === 'companion' ? 'watch' : 'chat';
-    const spec: SpeakSpec = {
-      key: `${prefix}:${++speakJobSeq}`,
-      priority,
-      kind: 'say',
-      text,
-      ...(req.image === undefined ? {} : { image: req.image }),
-      voice: req.voice !== false,
-      fallbackMs: req.fallbackMs ?? 12_000,
-      source,
-      petId: req.petId ?? 'main',
-      ...(req.replacePrefix === undefined ? {} : { replacePrefix: req.replacePrefix }),
-    };
-    return enqueueSpeak(spec);
-  };
+  const centerSay = speakCenter.say;
+  /** 播一段已经合成好的音频（桥的 say-loud 走这里）：默认 urgent，先掐掉正在念的 */
+  const centerPlayClip = speakCenter.playClip;
+  /** 立刻闭嘴 + 清空队列（手动动作 / 卡死 / 退出） */
+  const centerInterrupt = speakCenter.interrupt;
+
+
 
   /**
    * 说一句（对话 / 看一眼 / 陪伴共用）：排队，不叠音；气泡跟着语音走（时长 = 音频 + 尾巴）。
@@ -3695,91 +2761,6 @@ export function apply(ctx: any): void {
     });
   };
 
-  /** 播一段已经合成好的音频（桥的 say-loud 走这里）：默认 urgent，先掐掉正在念的 */
-  const centerPlayClip = (req: {
-    audio: Uint8Array;
-    mime: string;
-    text: string;
-    priority?: SpeakPriority;
-    petId?: string;
-    onStart?: () => void;
-    bubbleText?: string;
-    bubbleImage?: string;
-  }): Promise<SpeakOutcome> => {
-    // 同一道闸：在听 / 在想的时候，别人（陪伴的自动出声）播的音频让路；urgent 照旧
-    if (earMuted() && (req.priority ?? 'urgent') !== 'urgent') return Promise.resolve({ ok: false, message: 'ear-busy' });
-    const spec: SpeakSpec = {
-      key: `clip:${++speakJobSeq}`,
-      priority: req.priority ?? 'urgent',
-      kind: 'clip',
-      text: req.text,
-      voice: true,
-      fallbackMs: 12_000,
-      source: 'dsh',
-      petId: req.petId ?? 'main',
-      audio: req.audio,
-      mime: req.mime,
-      audioMs: audioDurationMs(req.audio),
-      ...(req.onStart === undefined ? {} : { onStart: req.onStart }),
-      ...(req.bubbleText === undefined || req.bubbleText === '' ? {} : { bubbleText: req.bubbleText }),
-      ...(req.bubbleImage === undefined ? {} : { bubbleImage: req.bubbleImage }),
-    };
-    return enqueueSpeak(spec);
-  };
-
-  /** 播一段音频（clip job）：气泡由 onStart 回调写，收尾统一在这里 */
-  const runSpeakClip = async (spec: SpeakSpec, myEpoch: number): Promise<SpeakOutcome> => {
-    if (spec.audio === undefined || spec.mime === undefined) return { ok: false, message: 'clip 缺音频' };
-    let shown = false;
-    const show = (): void => {
-      if (shown) return;
-      shown = true;
-      try {
-        spec.onStart?.();
-      } catch {
-        /* 回调出错不该把播放搞挂 */
-      }
-      // 【汐儿 · 11-16】clip（陪伴的自动出声）以前只有声音没有字：
-      // 这里在「音频真的开始」这一刻写气泡，时长口径与对话那条一致（音频 + 2 秒尾巴）。
-      if (spec.bubbleText !== undefined && spec.bubbleText.trim() !== '') {
-        const clipMs = spec.audioMs ?? (spec.audio === undefined ? 0 : audioDurationMs(spec.audio));
-        const clipDur = Math.max(3000, clipMs + VOICE_TAIL_MS);
-        writeSayBubble(
-          spec.petId,
-          'companion',
-          spec.bubbleImage === undefined
-            ? { text: spec.bubbleText.trim(), duration: clipDur }
-            : { text: spec.bubbleText.trim(), image: spec.bubbleImage, duration: clipDur },
-        );
-        noteBubble(
-          `clip-write pet=${spec.petId} chars=${spec.bubbleText.trim().length} dur=${clipDur}ms image=${spec.bubbleImage ?? '-'}`,
-        );
-      }
-    };
-    await playAudio(spec.audio, spec.mime, show, myEpoch);
-    if (!shown) show();
-    return myEpoch === epoch ? { ok: true } : { ok: false, interrupted: true };
-  };
-
-  /** 立刻闭嘴 + 清空队列（手动动作 / 卡死 / 退出）：同时收掉自己写的气泡 */
-  const centerInterrupt = (reason: 'manual' | 'stuck' | 'shutdown'): void => {
-    const dropped = speakQueue.length + (speakActive === null ? 0 : 1);
-    epoch += 1;
-    stopLoud(false);
-    for (const job of speakQueue) dropSpeakJob(job.key, { ok: false, interrupted: true, message: `interrupted:${reason}` });
-    speakQueue = [];
-    const active = speakActive;
-    speakActive = null;
-    if (active !== null) {
-      try {
-        active.settle?.({ ok: false, interrupted: true, message: `interrupted:${reason}` });
-      } catch {
-        /* 回调出错不影响打断 */
-      }
-    }
-    noteVoiceIssue(`interrupt reason=${reason} dropped=${dropped}`);
-    noteSpeak(`interrupt reason=${reason} dropped=${dropped}`);
-  };
 
   /**
    * 提示层（哥哥 11-16 m21310）：独立通道，不占说话气泡。
@@ -3892,14 +2873,13 @@ export function apply(ctx: any): void {
         const prompt = sayOncePrompt({ nowMs, summary: '', recent: [], recentSaid: recentSays });
         const live = await liveContext();
         const memory = await memoryBlockFor('说一句');
-        const system =
-          petSystemPrompt(found) +
-          '\n\n' +
-          STYLE_RULES +
-          '\n\n' +
-          memory +
-          reasonBlock({ kind: 'say', idleMs: lastIdleMs }) +
-          contextBlock(live.line);
+        const system = composeSaySystem({
+          persona: petSystemPrompt(found),
+          memory,
+          reason: reasonBlock({ kind: 'say', idleMs: lastIdleMs }),
+          context: contextBlock(live.line),
+        });
+        notePrompt('say', system);
         const ask = usesOwnModel(found.conf)
           ? generateChatViaGateway(gatewayFor(found.conf), system, [], prompt, [], 8_000)
           : generateChat(ctx, system, [], prompt, [], configuredModel(found.conf, 'chatModel'));
@@ -3908,6 +2888,7 @@ export function apply(ctx: any): void {
           timer.unref?.();
         });
         const result = await Promise.race([ask, timeout]);
+        noteUsage('say', result);
         if (result !== null && result.ok) {
           const said = tidySayOnce(result.text);
           if (said !== '' && !recentSays.includes(said)) return said;
@@ -3929,556 +2910,96 @@ export function apply(ctx: any): void {
     return outcome.ok ? { ok: true } : { ok: false, message: outcome.message ?? '这句没念出来' };
   };
 
-  /**
-   * 改用户配置里的一点东西（右键菜单里"调一下"用）。
-   *
-   * 为什么不走 `saveUserConfig`：那是 `/config` PUT 的白名单重建，里头没有 `eventsRefreshSec`
-   * 这一层，用它调间隔会被整段丢掉。这里读**用户层原对象**、只动目标字段、原样写回——
-   * 未识别的键（memes / physics / 手写注释之外的字段）一个都不碰。
-   * 没注释的 JSON 会被重新序列化成 2 空格缩进（与 PUT 写盘一致）。
-   */
-  const updateUserConfig = (mutate: (raw: Record<string, unknown>) => void): void => {
-    const raw = (readUserConfig(configPaths) ?? {}) as Record<string, unknown>;
-    mutate(raw);
-    writeFileSync(configPaths.userFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
-    // 【11-18 10.5】写完立刻作废读盘缓存：同一毫秒内写完又读，光靠 mtime 分不出来
-    invalidateConfigCache();
+  /** 右键菜单里那批「调一下配置」的实现搬去 ./menu/tweaks（模块化第 20 步）；这里只留接线。 */
+  const tweakDeps: TweakDeps = {
+    readUser: () => readUserConfig(configPaths),
+    userFile: () => configPaths.userFile,
+    writeText: (file, text, encoding) => writeFileSync(file, text, encoding),
+    invalidate: () => invalidateConfigCache(),
+    whisperPoolFile: () => whisperPoolFile,
+    exists: (file) => existsSync(file),
+    mkdir: (dir, opts) => mkdirSync(dir, opts),
+    userRoot: () => userRoot,
+    launch: (target) => {
+      spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    },
+    tray: () => ctx.standalonePetTray as { settingsUrl?: () => string } | undefined,
+    readMerged: () => readAllConfig(configPaths),
+    debug: (message) => debugTrace(message),
   };
-  /** 自动碎碎念的总开关：写在 `pets[].whisperEnabled`（实例级，和设置页那个勾是同一个值） */
-  const setWhisperEnabled = (enabled: boolean): void => {
-    updateUserConfig((raw) => {
-      const pets = Array.isArray(raw.pets) ? (raw.pets as Record<string, unknown>[]) : [];
-      const found =
-        pets.find((item) => item !== null && typeof item === 'object' && item.id === 'main') ?? pets[0];
-      const target = (found ?? { id: 'main' }) as Record<string, unknown>;
-      if (!found) {
-        pets.unshift(target);
-        raw.pets = pets;
-      }
-      target.whisperEnabled = enabled;
-    });
-  };
-  /** 歌词开关：写进顶层 `lyric.enabled`，重启后按哥哥最后一次的选择来（11-02 要「默认开、别自己关」） */
-  const setLyricEnabled = (enabled: boolean): void => {
-    updateUserConfig((raw) => {
-      const section =
-        raw.lyric !== null && typeof raw.lyric === 'object' ? (raw.lyric as Record<string, unknown>) : {};
-      raw.lyric = { ...section, enabled };
-    });
-  };
-  /** 碎碎念间隔：写在顶层 `eventsRefreshSec.whisper`（秒） */
-  const setWhisperInterval = (seconds: number): void => {
-    updateUserConfig((raw) => {
-      const section =
-        raw.eventsRefreshSec !== null && typeof raw.eventsRefreshSec === 'object'
-          ? (raw.eventsRefreshSec as Record<string, unknown>)
-          : {};
-      raw.eventsRefreshSec = { ...section, whisper: seconds };
-    });
-  };
-  /** 打开碎碎念池：文件不在就先放一份能照着改的示例，再用系统默认程序打开 */
-  const openWhisperPool = (): { ok: boolean; message?: string } => {
-    try {
-      if (!existsSync(whisperPoolFile)) {
-        mkdirSync(userRoot, { recursive: true });
-        const sample = [
-          { text: '冒尖的白米饭最好吃。' },
-          { text: '哥哥，记得喝口水。' },
-          { text: '本鱼在这儿晃尾巴。', meme: '开心的摇尾巴' },
-        ];
-        writeFileSync(whisperPoolFile, `${JSON.stringify(sample, null, 2)}\n`, 'utf8');
-      }
-      // 用系统默认程序打开：记事本 / VSCode 都行，壳这边不替哥哥选编辑器
-      spawn('cmd.exe', ['/c', 'start', '', whisperPoolFile], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }).unref();
-      return { ok: true, message: '池子打开了' };
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  const updateUserConfig = (mutate: (raw: Record<string, unknown>) => void): void => tweaks.updateUserConfig(tweakDeps, mutate);
+  const setWhisperEnabled = (enabled: boolean): void => tweaks.setWhisperEnabled(tweakDeps, enabled);
+  const setLyricEnabled = (enabled: boolean): void => tweaks.setLyricEnabled(tweakDeps, enabled);
+  const setWhisperInterval = (seconds: number): void => tweaks.setWhisperInterval(tweakDeps, seconds);
+  const openWhisperPool = (): { ok: boolean; message?: string } => tweaks.openWhisperPool(tweakDeps);
+  const openWhisperIntervalWindow = (): { ok: boolean; message?: string } => tweaks.openWhisperIntervalWindow(tweakDeps);
+  const openCompanionIntervalWindow = (): { ok: boolean; message?: string } => tweaks.openCompanionIntervalWindow(tweakDeps);
+  const writeHotkeysFile = (): void => tweaks.writeHotkeysFile(tweakDeps);
+  const setVoicePick = (next: VoicePick): { ok: boolean; message?: string } => tweaks.setVoicePick(tweakDeps, next);
+  const cycleVoicePick = (): { ok: boolean; message?: string } => tweaks.cycleVoicePick(tweakDeps);
+  const setBackend = (capability: 'tts' | 'vision', next: BackendWord): { ok: boolean; message?: string } =>
+    tweaks.setBackend(tweakDeps, capability, next);
+  const cycleBackend = (capability: 'tts' | 'vision'): { ok: boolean; message?: string } => tweaks.cycleBackend(tweakDeps, capability);
 
-  /**
-   * 「碎碎念 → 自定义间隔…」：打开一个只有输入框的小窗（浏览器里，带令牌）。
-   *
-   * 右键菜单只能点 label、没法输入数字，而哥哥要"菜单里就能手填秒数"——所以菜单项负责开门，
-   * 真正的输入在那页做，保存后写的是同一个 `eventsRefreshSec.whisper`。
-   * 只有独立版拿得到带令牌的地址；DSH 插件模式回一句明确原因，不假装打开。
-   */
-  const openWhisperIntervalWindow = (): { ok: boolean; message?: string } => {
-    try {
-      const tray = ctx.standalonePetTray as { settingsUrl?: () => string } | undefined;
-      const settingsUrl = typeof tray?.settingsUrl === 'function' ? tray.settingsUrl() : '';
-      if (!settingsUrl) return { ok: false, message: '只有独立版能从菜单改间隔（插件模式请在配置里改）' };
-      // `…/standalone-pet/#token=…` → `…/standalone-pet/whisper#token=…`（令牌原样带过去）
-      const url = settingsUrl.replace('/standalone-pet/', '/standalone-pet/whisper');
-      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-      return { ok: true, message: '小窗打开了：填秒数点保存' };
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-  };
 
-  /**
-   * 「陪伴 → 自定义…」：和碎碎念共用同一个小窗，只是带 `target=companion`（哥哥 11-02 要自定义分钟数）。
-   */
-  const openCompanionIntervalWindow = (): { ok: boolean; message?: string } => {
-    try {
-      const tray = ctx.standalonePetTray as { settingsUrl?: () => string } | undefined;
-      const settingsUrl = typeof tray?.settingsUrl === 'function' ? tray.settingsUrl() : '';
-      if (!settingsUrl) return { ok: false, message: '只有独立版能从菜单改间隔（插件模式请在配置里改）' };
-      const base = settingsUrl.replace('/standalone-pet/', '/standalone-pet/whisper');
-      // target 走 query（不是 hash）：cmd 的 `start` 会把未加引号的 `&` 当命令分隔符，
-      // 之前拼成 `#token=…&target=companion` 会开不出窗口（哥哥 11-02 报「没弹窗」）。
-      const hashAt = base.indexOf('#');
-      const url = hashAt >= 0 ? `${base.slice(0, hashAt)}?target=companion${base.slice(hashAt)}` : `${base}?target=companion`;
-      spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-      return { ok: true, message: '小窗打开了：填分钟数点保存' };
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
+  // 右键菜单的动作分发搬去 ./menu/actions（模块化第 24 步）；判定与副作用仍在宿主，这里只接线。
+  // 全部写成箭头：这些函数/变量有的在本行之后才初始化，建对象时不能求值（TDZ）。
+  const menuActionDeps: MenuActionDeps = {
+    featureAction: async (label) => (await features.runMenu(label)) ?? null,
+    noteCommand: (source, text) => noteCommand(source as 'menu' | 'hotkey' | 'bridge', text),
+    lookOnce: () => lookOnce(),
+    bumpLook: () => {
+      lookCount += 1;
+    },
+    refreshPetMenu: () => refreshPetMenu(),
+    lookHoldEnabled: () => lookHoldEnabled(),
+    updateUserConfig: (mutate) => updateUserConfig(mutate),
+    mainConf: () => (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>,
+    companion: () => companionRunner.handle(),
+    companionIntervalMs: () => companionRunner.intervalMs(),
+    configuredCompanionMs: () => configuredCompanionMs(),
+    lyricAgent: () => lyricAgent,
+    watchRunning: () => watchRunning(),
+    watchPace: () => watchPace,
+    watchSpeakEnabled: () => watchSpeakEnabled(),
+    watchMode: () => watchMode(),
+    openCompanionIntervalWindow: () => openCompanionIntervalWindow(),
+    startCompanion: (intervalMs) => startCompanion(intervalMs),
+    stopCompanion: () => stopCompanion(),
+    startWatch: (pace) => startWatch(pace),
+    stopWatch: () => stopWatch(),
+    voiceSpeakOn: () => voiceSpeakOn(),
+    voiceVolume: () => voiceVolume(),
+    watchLogDir: () => watchLogDir,
+    searchEnabled: () => searchEnabled(),
+    searchSource: () => searchSource(),
+    earResident: () => earResident(),
+    startLyric: () => startLyric(),
+    stopLyric: () => stopLyric(),
+    setLyricEnabled: (enabled) => setLyricEnabled(enabled),
+    cycleVoicePick: () => cycleVoicePick(),
+    cycleBackend: (capability) => cycleBackend(capability),
+    setVoicePick: (next) => setVoicePick(next),
+    setBackend: (capability, next) => setBackend(capability, next),
+    setWhisperEnabled: (enabled) => setWhisperEnabled(enabled),
+    setWhisperInterval: (seconds) => setWhisperInterval(seconds),
+    openWhisperPool: () => openWhisperPool(),
+    openWhisperIntervalWindow: () => openWhisperIntervalWindow(),
+    speakOnce: () => speakOnce(),
+    refreshDshBridge: () => refreshDshBridge(),
+    setDshBridgeConfig: (url, patch) => setDshBridgeConfig(url, patch),
+    fetchDshBridgeState: (url) => fetchDshBridgeState(url),
+    setDshBridge: (state) => {
+      dshBridge = state;
+    },
+    // 现取：这里的对象在启动时就建好了，那时 dshBridgeUrl 还是空串（11-26 的「DSH 没响应」就是它）
+    dshBridgeUrl: () => dshBridgeUrl,
+    installBridgeToDsh: () => installBridgeToDsh(),
+    pushHint: (id, text, kind, ttlMs) => pushHint(id, text, kind, ttlMs),
   };
-
-  /**
-   * 把配置里的三个热键写成 `hotkeys.json` 给桌面壳读（`ear.js` 每 5 秒重读，改完不用重启）。
-   *
-   * 为什么绕一层文件而不是环境变量：热键是"随时会改"的东西，环境变量只在起壳那一次有效，
-   * 改一次就得重启整个桌宠；给它一个文件，ear 自己会跟上。
-   * 空字符串/非法值一律不写（让 ear 用它的默认 Alt+T / Alt+G / Alt+S），免得把热键写死成按不动的键。
-   */
-  const writeHotkeysFile = (): void => {
-    try {
-      const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-      const keys = (conf.hotkeys ?? {}) as Record<string, unknown>;
-      const pick = (name: string): string => (typeof keys[name] === 'string' ? String(keys[name]).trim() : '');
-      const out: Record<string, string> = {};
-      const ear = pick('earHotkey');
-      const peek = pick('peekHotkey');
-      const say = pick('sayHotkey');
-      if (ear !== '') out.earHotkey = ear;
-      if (peek !== '') out.peekHotkey = peek;
-      if (say !== '') out.sayHotkey = say;
-      const file = join(userRoot, 'hotkeys.json');
-      mkdirSync(userRoot, { recursive: true });
-      writeFileSync(file, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
-    } catch (error) {
-      debugTrace(`写 hotkeys.json 失败：${error instanceof Error ? error.message : String(error)}`);
-    }
-  };
-
-  /** 执行一次菜单点击（认不出的 label 静默忽略：可能是旧版本残留或第三方项） */
-  /**
-   * 「嗓子 / 眼睛」点一下切一档：关 → 本地 → 云 → 关（哥哥 10-31 定的循环）。
-   *
-   * 为什么保留旧目标：切到「关」时只把 enabled 关掉、后端指向原样留着，
-   * 再点一下回到本地/云时不用重新填地址——不然「关一下再开」就得重配一遍，太折腾。
-   */
-  /**
-   * 【汐儿 · 11-17 m26051】右鍵菜单的「状态：嗓子」按四块循环：模型直连 → 本地 TTS → Windows → Edge → 回模型直连。
-   * 和设置页共用 `applyVoicePick`（同一份口径），切块时别块的地址/密钥/参考音一个不丢。
-   */
-  // 【0.6 第 4 步 补二】菜单里直接点某一块（不再只能循环），所以把「写哪一块」抽出来
-  const setVoicePick = (next: VoicePick): { ok: boolean; message?: string } => {
-    updateUserConfig((raw) => {
-      const applied = applyVoicePick(raw as Record<string, unknown>, next);
-      raw.model = applied.model as typeof raw.model;
-      raw.voice = applied.voice as typeof raw.voice;
-    });
-    return { ok: true, message: `嗓子换成「${voicePickWord(next)}」` };
-  };
-
-  const cycleVoicePick = (): { ok: boolean; message?: string } => {
-    const found = findPetInstance(readAllConfig(configPaths), 'main');
-    const conf = (found?.conf ?? {}) as Record<string, unknown>;
-    const modelSection = conf.model;
-    const current = pickOf(
-      conf,
-      modelSection !== null && typeof modelSection === 'object'
-        ? (modelSection as Record<string, unknown>).tts
-        : undefined,
-    );
-    return setVoicePick(nextVoicePick(current));
-  };
-
-  const setBackend = (
-    capability: 'tts' | 'vision',
-    next: BackendWord,
-  ): { ok: boolean; message?: string } => {
-    updateUserConfig((raw) => {
-      const base = parseModelConfig(raw.model);
-      const prev = capability === 'tts' ? base.tts : base.vision;
-      const backend: typeof prev =
-        next === 'local'
-          ? {
-              enabled: true,
-              backend: { kind: 'local', endpoint: prev.backend.kind === 'local' ? prev.backend.endpoint : '' },
-            }
-          : next === 'remote'
-            ? {
-                enabled: true,
-                backend:
-                  prev.backend.kind === 'remote'
-                    ? prev.backend
-                    : { kind: 'remote', baseUrl: '', model: '', apiKey: '' },
-              }
-            : { enabled: false, backend: prev.backend };
-      raw.model = toConfigSection({
-        chat: base.chat,
-        vision: capability === 'vision' ? backend : base.vision,
-        tts: capability === 'tts' ? backend : base.tts,
-      });
-    });
-    const name = capability === 'tts' ? '嗓子' : '眼睛';
-    return { ok: true, message: `${name}切换为${modeWord(next)}` };
-  };
-
-  const cycleBackend = (capability: 'tts' | 'vision'): { ok: boolean; message?: string } => {
-    const found = findPetInstance(readAllConfig(configPaths), 'main');
-    const conf = (found?.conf ?? {}) as Record<string, unknown>;
-    const cap = capability === 'tts' ? parseModelConfig(conf.model).tts : parseModelConfig(conf.model).vision;
-    const currentWord: BackendWord = !cap.enabled ? 'off' : cap.backend.kind === 'local' ? 'local' : 'remote';
-    return setBackend(capability, nextBackendWord(currentWord));
-  };
-
-  const runPetMenuAction = async (label: string): Promise<void> => {
-    const action = parsePetMenuLabel(label);
-    if (!action) return;
-    // 【11-18】第 4 级：他亲手点的菜单项 → 记账 + 让屏幕想让路（打开菜单本身不算）
-    noteCommand('menu', label.slice(0, 24));
-    let result: { ok: boolean; message?: string };
-    switch (action.kind) {
-      case 'look':
-        result = await lookOnce();
-        lookCount += 1; // 状态行的「看过 N 次」要算上手动这一眼
-        refreshPetMenu(); // 立刻把新计数写进菜单（否则要等下一次别的事件才刷新）
-        return; // 「看一眼」自己会冒气泡，不再额外说一句
-      case 'status': {
-        // 哥哥 10-30：状态不只是陪伴开没开，要一口气报陪伴/歌词/看图/声音。
-        // 四项里两项看运行态、两项看模型配置的 enabled + kind（off/local/remote）。
-        const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<
-          string,
-          unknown
-        >;
-        const mc = parseModelConfig(conf.model);
-        const word = (cap: typeof mc.vision): 'off' | 'local' | 'remote' =>
-          !cap.enabled ? 'off' : cap.backend.kind === 'local' ? 'local' : 'remote';
-        result = {
-          ok: true,
-          message: petStatusText({
-            companionRunning: companion !== null && companion.status().running,
-            companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
-            lyricRunning: lyricAgent !== null,
-            vision: word(mc.vision),
-            voice: word(mc.tts),
-            watchRunning: watchRunning(),
-            watchPace,
-            watchSpeak: watchSpeakEnabled(),
-            watchMode: watchMode(),
-          }),
-        };
-        break;
-      }
-      case 'companion-custom':
-        result = openCompanionIntervalWindow();
-        break;
-      case 'companion-start': {
-        // 闸门挪进 startCompanion 了：现在陪伴要「念人话」，真正的前置是**聊天模型**，
-        // 识图/嗓子没接只是静默降级（不出声、不看图），不该再拦人也不该冒报错气泡。
-        result = startCompanion(action.intervalMs);
-        break;
-      }
-      case 'companion-stop':
-        stopCompanion();
-        result = { ok: true };
-        break;
-      // 状态那一层的「陪伴」：点一下 = 开/关切换（哥哥 10-31：陪伴只要开关）
-      case 'companion-toggle': {
-        const runningNow = companion !== null && companion.status().running;
-        if (runningNow) {
-          stopCompanion();
-          result = { ok: true, message: '陪伴停了' };
-        } else {
-          const started = startCompanion();
-          result = started.ok
-            ? { ok: true, message: '陪伴开了：按配置里的间隔看一眼' }
-            : started;
-        }
-        break;
-      }
-      // 状态那一层的「陪伴」（11-09 改名，原「看护」）：开关切换（节奏沿用上次的）
-      case 'watch-toggle': {
-        if (watchRunning()) {
-          stopWatch();
-          result = { ok: true, message: '陪伴停了' };
-        } else {
-          result = startWatch();
-        }
-        break;
-      }
-      case 'watch-start':
-        result = startWatch(action.pace);
-        break;
-      // 陪伴的独立声音开关（哥哥 11-09 晚：不是所有陪伴都要出声）
-      // 【11-20 哥哥 m34789】陪伴的出声项和「说」层是**同一个开关**（voice.speak）：
-      //   两处各存一份的话，关了一个另一个还开着，就又回到"为什么她还在响"的老问题。
-      case 'watch-voice-toggle': {
-        const next = !voiceSpeakOn();
-        updateUserConfig((raw) => {
-          const section =
-            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
-          raw.voice = { ...section, speak: next };
-        });
-        result = { ok: true, message: next ? '会出声了' : '安静了（只看不说）' };
-        break;
-      }
-      case 'say-toggle': {
-        const next = !voiceSpeakOn();
-        updateUserConfig((raw) => {
-          const section =
-            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
-          raw.voice = { ...section, speak: next };
-        });
-        result = { ok: true, message: next ? '出声了' : '静音了（只看不说）' };
-        break;
-      }
-      case 'say-volume': {
-        const now = voiceVolume();
-        const next = now <= 30 ? 100 : now - 10;
-        updateUserConfig((raw) => {
-          const section =
-            raw.voice !== null && typeof raw.voice === 'object' ? (raw.voice as Record<string, unknown>) : {};
-          raw.voice = { ...section, volume: next };
-        });
-        result = { ok: true, message: `音量 ${next}` };
-        break;
-      }
-      // 哥哥 11-09 晚：「让我看看笔记和识图的记录」——直接打开 logs\陪伴
-      case 'watch-open-log': {
-        void mkdir(watchLogDir, { recursive: true })
-          .then(() => {
-            spawn('cmd.exe', ['/c', 'start', '', layout.watchShots], {
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: true,
-            }).unref();
-          })
-          .catch(() => {});
-        result = { ok: true, message: '记录在 shots\\watch' };
-        break;
-      }
-      // 哥哥 11-11 m19041：三个模式（自动检测 / 游戏 / 视频）。写进配置，下一张图就按新规则走，
-      // 不用重启、也不用重开陪伴（watchSheet 里每张都现读 watchMode()）。
-      // 【0.6 第 4 步 补 · 哥哥 m33124】取景收成一条：点一下 全屏 → 自动 → 窗口 → 全屏
-      case 'watch-mode-cycle': {
-        const nowMode: WatchMode = ((findPetInstance(readAllConfig(configPaths), 'main')?.conf as Record<string, unknown> | undefined)?.watch as Record<string, unknown> | undefined)?.mode as WatchMode | undefined ?? 'auto';
-        const order: WatchMode[] = ['full', 'auto', 'window'];
-        const nextMode = order[(order.indexOf(nowMode) + 1) % order.length];
-        updateUserConfig((raw) => {
-          const section =
-            raw.watch !== null && typeof raw.watch === 'object' ? (raw.watch as Record<string, unknown>) : {};
-          raw.watch = { ...section, mode: nextMode };
-        });
-        refreshPetMenu();
-        result = {
-          ok: true,
-          message:
-            nextMode === 'auto'
-              ? '取景换成「自动」：跟着最前面的窗口截'
-              : nextMode === 'full'
-                ? '取景换成「全屏」：整块屏幕都算'
-                : '取景换成「窗口」：只截当前那个窗口',
-        };
-        break;
-      }
-      case 'watch-mode': {
-        updateUserConfig((raw) => {
-          const section =
-            raw.watch !== null && typeof raw.watch === 'object' ? (raw.watch as Record<string, unknown>) : {};
-          raw.watch = { ...section, mode: action.mode };
-        });
-        refreshPetMenu();
-        result = {
-          ok: true,
-          message:
-            action.mode === 'auto'
-              ? '陪伴换成「自动」：跟着最前面的窗口截'
-              : action.mode === 'full'
-                ? '陪伴换成「全屏」：整屏都截'
-                : '陪伴换成「窗口」：只截你选的那个窗口',
-        };
-        break;
-      }
-      // 状态层第四项：联网查资料的总开关（默认开；只写 enabled，别的字段不动）
-      case 'search-toggle': {
-        const next = !searchEnabled();
-        updateUserConfig((raw) => {
-          const section =
-            raw.search !== null && typeof raw.search === 'object' ? (raw.search as Record<string, unknown>) : {};
-          raw.search = { ...section, enabled: next };
-        });
-        refreshPetMenu();
-        result = { ok: true, message: next ? '联网查资料开了' : '联网查资料关了' };
-        break;
-      }
-      // 【汐儿 · 11-22 m35769】搜索来源：免费爬虫 ↔ DeepSeek 搜索 API（写配置 search.provider）
-      case 'search-source': {
-        const next = searchSource().kind === 'deepseek' ? 'free' : 'deepseek';
-        updateUserConfig((raw) => {
-          const section =
-            raw.search !== null && typeof raw.search === 'object' ? (raw.search as Record<string, unknown>) : {};
-          raw.search = { ...section, provider: next };
-        });
-        refreshPetMenu();
-        const hasKey = searchSource().apiKey !== '';
-        result = {
-          ok: true,
-          message:
-            next === 'deepseek'
-              ? hasKey
-                ? '搜索改用 DeepSeek（一条能带六七百字摘要）'
-                : '搜索想用 DeepSeek，但还没填 key——现在仍按免费跑，去设置页「其他」填一把'
-              : '搜索改回免费那条（抓搜索引擎结果页）',
-        };
-        break;
-      }
-      // 【11-20 体检 ⑦】听常驻开关（写配置 ear.resident；听.py 每次录音前读 /services/asr）
-      // 【0.6 第 4 步】「听：听写模型 · medium」：本机只有一档，点了说明一句，不假装能切
-      case 'asr-model':
-        result = { ok: true, message: '听写模型只有 medium 一档（本机没装别的）' };
-        break;
-      case 'ear-resident-toggle': {
-        const next = !earResident();
-        updateUserConfig((raw) => {
-          const section = raw.ear !== null && typeof raw.ear === 'object' ? (raw.ear as Record<string, unknown>) : {};
-          raw.ear = { ...section, resident: next };
-        });
-        refreshPetMenu();
-        result = { ok: true, message: next ? '耳朵常驻开了（下一句起 6 秒变 3 秒）' : '耳朵常驻关了' };
-        break;
-      }
-      case 'watch-stop':
-        stopWatch();
-        result = { ok: true };
-        break;
-      // 状态那一层的「歌词」：开关切换
-      case 'lyric-toggle': {
-        if (lyricAgent !== null) {
-          stopLyric();
-          setLyricEnabled(false);
-          result = { ok: true, message: '歌词气泡关了' };
-        } else {
-          const started = startLyric();
-          if (started.ok) setLyricEnabled(true);
-          result = started.ok ? { ok: true, message: '歌词气泡开了' } : started;
-        }
-        break;
-      }
-      // 状态那一层的「嗓子 / 眼睛」：点一下在 关 → 本地 → 云 → 关 之间循环
-      case 'cycle-voice':
-        result = cycleVoicePick();
-        break;
-      case 'cycle-vision':
-        result = cycleBackend('vision');
-        break;
-      // 【0.6 第 4 步 补二】三级菜单里直接点某一档
-      case 'voice-set':
-        result = setVoicePick(action.pick);
-        break;
-      case 'vision-set':
-        result = setBackend('vision', action.word);
-        break;
-      case 'lyric-start':
-        result = startLyric();
-        if (result.ok) setLyricEnabled(true);
-        break;
-      case 'lyric-stop':
-        stopLyric();
-        setLyricEnabled(false);
-        result = { ok: true };
-        break;
-      case 'whisper-enable':
-        setWhisperEnabled(true);
-        result = { ok: true };
-        break;
-      case 'whisper-disable':
-        setWhisperEnabled(false);
-        result = { ok: true };
-        break;
-      case 'whisper-interval':
-        setWhisperInterval(action.seconds);
-        result = { ok: true };
-        break;
-      case 'whisper-pool':
-        result = openWhisperPool();
-        break;
-      case 'whisper-custom':
-        result = openWhisperIntervalWindow();
-        break;
-      case 'speak':
-        result = await speakOnce();
-        // 成功就不再补气泡：speakOnce 已经冒过那句话，再补「说完了」等于连发两条（哥哥 10-30 定）
-        if (result.ok) {
-          refreshPetMenu();
-          return;
-        }
-        break;
-      case 'dsh-toggle': {
-        // 接入开关：开 = 桌宠的回答交给 DSH 本鱼；关 = 回到自带模型（默认关）
-        const bridge = await refreshDshBridge();
-        if (!bridge.available) {
-          result = { ok: false, message: 'DSH 没开（桥插件连不上）：先把 DSH 打开再点这里' };
-          break;
-        }
-        const nextEnabled = !bridge.enabled;
-        const changed = await setDshBridgeConfig(dshBridgeUrl, { enabled: nextEnabled });
-        if (!changed) {
-          result = { ok: false, message: 'DSH 没响应（可能刚关了）：开起来再试' };
-          break;
-        }
-        dshBridge = await fetchDshBridgeState(dshBridgeUrl);
-        result = {
-          ok: true,
-          message: nextEnabled
-            ? `接入 DSH：开${dshBridge.title !== '' ? `（${dshBridge.title}）` : ''}`
-            : '接入 DSH：关',
-        };
-        break;
-      }
-      case 'dsh-install': {
-        result = await installBridgeToDsh();
-        break;
-      }
-      case 'dsh-picker': {
-        // 「选会话…」：会话太多，菜单塞不下也翻不动 → 开网页挑（哥哥 11-01 晚提的）
-        const bridge = await refreshDshBridge();
-        if (!bridge.available) {
-          result = { ok: false, message: '没连上 DSH（桥插件没开？）' };
-          break;
-        }
-        try {
-          spawn('cmd.exe', ['/c', 'start', '', `${dshBridgeUrl}/picker`], {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-          }).unref();
-          result = { ok: true, message: '选会话的页面开了：点一行就接上' };
-        } catch (error) {
-          result = { ok: false, message: `打不开页面：${error instanceof Error ? error.message : String(error)}` };
-        }
-        break;
-      }
-    }
-    refreshPetMenu(); // 跑没跑起来、当前是哪一档：都体现在菜单的 ✓ 上
-    const text = petMenuFeedback(action, result);
-    // 【汐儿 · 11-16 m21833】哥哥要「什么东西打开了也要塞进副气泡里去【例如开关碎碎念】」——
-    // 菜单动作的反馈不再顶掉说话气泡，改成提示层里的一条事件（3.5 秒自己消失）。
-    if (text !== '') pushHint('menu', text, 'event', 3_500);
-  };
+  const runPetMenuAction = async (label: string): Promise<void> => menu.runMenuAction(menuActionDeps, label);
 
   /** 上一次推给 S 的标签串：一样就不重写（否则每拍都推 counter，前端白白重拉配置） */
-  let lastPetMenuSignature = '';
   /** 手动点「看一眼」累计次数（进程内；菜单状态行里显示「看过 N 次」用） */
   let lookCount = 0;
   /**
@@ -4507,117 +3028,88 @@ export function apply(ctx: any): void {
     lastSpeakEndAt = Date.now();
   };
   /** 按当下运行态重注册菜单（整体覆盖），并把快照推进 S 让壳下一拍就重拼 */
-  refreshPetMenu = (): void => {
-    // 用 status().running 而不是「句柄还在不在」：陪伴会在连续 idle / 识图连败时**自己停**，
-    // 那时句柄还挂着但已经没在跑，菜单得如实显示成未启动（否则 ✓ 会骗人）。
-    const running = companion !== null && companion.status().running;
-    // 碎碎念那层（开关/间隔/池子）也要每次都按真实配置重算：菜单打 ✓ 靠它。
-    // 注意分工：whisperEnabled 是**实例级**（pets[] 里那只）字段，eventsRefreshSec 是**条目级**。
-    // 之前只取 .conf 导致 whisperEnabled 永远 undefined → 菜单明明开着却显示「自动开」。
-    const whisperFound = findPetInstance(readAllConfig(configPaths), 'main');
-    const whisperConf = (whisperFound?.conf ?? {}) as Record<string, unknown>;
-    const whisperPet = (whisperFound?.pet ?? {}) as Record<string, unknown>;
-    const labels = petMenuLabels({
-      companionRunning: running,
-      companionIntervalMs: companionIntervalMs > 0 ? companionIntervalMs : configuredCompanionMs(),
-      lyricRunning: lyricAgent !== null,
-      earResident: earResident(),
-      // 状态层「联网查 · 开/关」：菜单标签读的就是这个字段（11-22 自测发现漏传 → 点了开关
-      // 配置真变了、标签却永远显示「开」，看着像点了没反应）
-      searchEnabled: searchEnabled(),
-        // 【汐儿 · 11-22 m35769】搜索来源也进菜单状态（免费 / DeepSeek），标签要读这份
-        searchProvider: searchSource().kind,
-      // 状态那一层的「嗓子 / 眼睛」要显示当前后端（关/本地/云），读的是同一条 model 配置
-      vision: backendWordOf(parseModelConfig(whisperConf.model).vision),
-      voice: backendWordOf(parseModelConfig(whisperConf.model).tts),
-      // 【汐儿 · 11-17 m26051】嗓子按四块显示（模型直连 / 本地 TTS / Windows / Edge）
-      voicePick: pickOf(whisperConf, parseModelConfig(whisperConf.model).tts),
-      // 「说」层：出不出声（全局）+ 当前音量
-      speakEnabled: voiceSpeakOn(),
-      voiceVolume: voiceVolume(),
-      // 状态行（一级菜单上那句「陪伴 · 1 分钟 · 看过 3 次」）要的是真实计数：
-      // ticks 是陪伴自己看的次数，lookCount 是手动点「看一眼」的次数。
-      companionTicks: companion?.status().ticks ?? 0,
-      // 看护：状态层那条要显示「开 正常 / 关」，明细层要打 ✓
-      watch: { running: watchRunning(), pace: watchPaceNow(), speak: voiceSpeakOn(), mode: watchMode() },
-      lookCount,
-      whisperEnabled: whisperPet.whisperEnabled === true,
-      // 这里**不能**调 whisperPeriodSec：它在下面才定义（const，TDZ），
-      // 初始化时调会抛 "Cannot access 'whisperPeriodSec' before initialization"，
-      // 整个菜单 effect 会被跳过 → 右键里只剩「更多」，看不到陪伴那一层。
-      whisperIntervalSec: (() => {
-        const n = Number((whisperConf.eventsRefreshSec as Record<string, unknown> | undefined)?.whisper);
-        return Number.isFinite(n) && n > 0 ? n : 60;
-      })(),
-      // 状态 ▸ 接入：**永远都在**（桥没连上也显示「没连上」）——藏起来的话第一次用的人
-      // 根本不知道有这功能（哥哥 11-01 报过一次「右键菜单里没有」）。标题只放会话名前 12 字。
-      dshBridge: {
-        // 11-03：DSH 关了以后发现文件还在，状态却读不到（available=false）——
-        // 这时按最后一次连得上时的开关显示，并让菜单标出「没连上」，别假装一切正常或假装「关」。
-        available: dshBridge.available,
-        enabled: dshBridge.available ? dshBridge.enabled : dshBridgeWanted,
-        title:
-          dshBridgeUrl === ''
-            ? '没连上'
-            : dshBridge.title.length > 12
-              ? `${dshBridge.title.slice(0, 12)}…`
-              : dshBridge.title,
-        // 选会话不塞菜单了（会话一多翻不动），菜单里只显示当前接的是谁 + 一个「选会话…」
-        selectedTitle: (() => {
-          const hit = dshBridge.sessions.find((item) => item.id === dshBridge.sessionId);
-          return hit ? dshSessionLabel(hit) : '';
-        })(),
-      },
-    });
-    const signature = labels.join('\u0000');
-    if (signature === lastPetMenuSignature) return; // 没变化：不打扰前端
-    lastPetMenuSignature = signature;
-    const registered = menuRegistry.register({ owner: PET_MENU_OWNER, labels });
-    if (!registered.ok) {
-      console.warn(`[dsh-pet] 陪伴菜单注册失败：${registered.message}`);
-      return;
-    }
-    state.writeSection('menu', { items: menuRegistry.snapshot() });
-  };
-  // 注册一次（宿主起来就有菜单）+ 消费点击。轮询是**进程内**调用 registry，不走 HTTP 回环：
-  // 同一进程自己请求自己只是绕远路，还多一份鉴权要维护。
-  // 一次 poll 最多挂 MENU_WAIT_MAX_MS，醒了立刻重挂 —— 与 HTTP 长轮询同一条语义（读取即消费）。
-  ctx.effect(() => {
-    let disposed = false;
-    refreshPetMenu();
-    void (async () => {
-      while (!disposed) {
-        let events: Record<string, string | null> | null = null;
-        try {
-          events = await menuRegistry.poll(PET_MENU_OWNER, MENU_WAIT_MAX_MS);
-        } catch (error) {
-          console.warn(
-            `[dsh-pet] 陪伴菜单轮询异常：${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        if (disposed) break;
-        // null = 这个 owner 已经不在了（被清掉/宿主重开）：重新注册再继续等。
-        // 必须先清掉签名缓存 —— refreshPetMenu 有「标签没变就不写」的早退，
-        // 不清的话这里会拿着旧签名一直早退，owner 永远注册不回来、poll 空转。
-        if (events === null) {
-          lastPetMenuSignature = '';
-          refreshPetMenu();
-          continue;
-        }
-        for (const [label, pet] of Object.entries(events)) {
-          if (pet === null || disposed) continue; // 没点过的项是 null
-          void runPetMenuAction(label);
-        }
-        // 陪伴会在连续 idle / 识图连败时自己停（companion.ts 内部 stop()，不回调宿主）。
-        // 每醒一次对一下真实状态：停掉了就把 ✓ 撤掉（refresh 内部有签名比对，没变化不写 S）。
-        refreshPetMenu();
-      }
-    })();
-    return () => {
-      disposed = true;
-      menuRegistry.clear(PET_MENU_OWNER);
+  /** 菜单要读的那只宠物（main）的 conf / pet：每次现读配置，点完菜单改的值下一拍就反映 */
+  const menuPet = (): { conf: Record<string, unknown>; pet: Record<string, unknown> } => {
+    const found = findPetInstance(readAllConfig(configPaths), 'main');
+    return {
+      conf: (found?.conf ?? {}) as Record<string, unknown>,
+      pet: (found?.pet ?? {}) as Record<string, unknown>,
     };
+  };
+  /** 菜单刷新：拼标签 → 变了才重注册 → 写 S（签名去重 / 注册失败 / owner 被清后的自救都在模块里） */
+  const petMenu = createMenuRefresh({
+    companionRunning: () => companionRunner.running(),
+    companionIntervalMs: () =>
+      companionRunner.intervalMs() > 0 ? companionRunner.intervalMs() : configuredCompanionMs(),
+    lyricRunning: () => lyricAgent !== null,
+    earResident: () => earResident(),
+    searchEnabled: () => searchEnabled(),
+    searchKind: () => searchSource().kind,
+    // 状态那一层的「嗓子 / 眼睛」显示当前后端（关 / 本地 / 云），读的是同一条 model 配置
+    vision: () => backendWordOf(parseModelConfig(menuPet().conf.model).vision),
+    voice: () => backendWordOf(parseModelConfig(menuPet().conf.model).tts),
+    // 【汐儿 · 11-17 m26051】嗓子按四块显示（模型直连 / 本地 TTS / Windows / Edge）
+    voicePick: () => pickOf(menuPet().conf, parseModelConfig(menuPet().conf.model).tts),
+    // 「说」层：出不出声（全局）+ 当前音量
+    speakEnabled: () => voiceSpeakOn(),
+    voiceVolume: () => voiceVolume(),
+    // 「看 ▸ 一眼看：等语音」那一项的真值（look.holdForSpeech）
+    lookHold: () => lookHoldEnabled(),
+    // 可选功能自己挂的菜单（功能没在跑时它是空数组）
+    featureMenu: () => features.menuLabels(),
+    // 状态行（一级菜单那句「陪伴 · 1 分钟 · 看过 3 次」）要真实计数：
+    // ticks 是陪伴自己看的次数，lookCount 是手动点「看一眼」的次数。
+    companionTicks: () => companionRunner.ticks(),
+    // 看护：状态层那条显示「开 / 关」，明细层打 ✓
+    watch: () => ({ running: watchRunning(), pace: watchPaceNow(), speak: voiceSpeakOn(), mode: watchMode() }),
+    lookCount: () => lookCount,
+    whisperEnabled: () => menuPet().pet.whisperEnabled === true,
+    // 这里**不能**调 whisperPeriodSec：它在下面才定义（const，TDZ），
+    // 初始化时调会抛「Cannot access before initialization」，整个菜单 effect 被跳过 → 右键只剩「更多」。
+    whisperIntervalSecRaw: () =>
+      (menuPet().conf.eventsRefreshSec as Record<string, unknown> | undefined)?.whisper,
+    bridge: () => ({
+      available: dshBridge.available,
+      enabled: dshBridge.enabled,
+      wanted: dshBridgeWanted,
+      title:
+        dshBridgeUrl === ''
+          ? '没连上'
+          : dshBridge.title.length > 12
+            ? `${dshBridge.title.slice(0, 12)}…`
+            : dshBridge.title,
+      // 选会话不塞菜单了（会话一多翻不动），这里只给当前接的是谁
+      selectedTitle: (() => {
+        const hit = dshBridge.sessions.find((item) => item.id === dshBridge.sessionId);
+        return hit ? dshSessionLabel(hit) : '';
+      })(),
+    }),
+    register: (labels) => menuRegistry.register({ owner: PET_MENU_OWNER, labels }),
+    writeSnapshot: () => state.writeSection('menu', { items: menuRegistry.snapshot() }),
+    warn: (line) => console.warn(line),
   });
+  refreshPetMenu = petMenu.refresh;
+  // 注册一次（宿主起来就有菜单）+ 消费点击；轮询那条链搬去 ./menu/poll（模块化第 56 步）。
+  const menuPoller = createMenuPoller({
+    owner: PET_MENU_OWNER,
+    waitMaxMs: MENU_WAIT_MAX_MS,
+    poll: (owner, wait) => menuRegistry.poll(owner, wait),
+    clear: (owner) => menuRegistry.clear(owner),
+    forget: () => petMenu.forget(),
+    refresh: () => refreshPetMenu(),
+    action: (label) => runPetMenuAction(label),
+    onFail: (label, message) => {
+      noteLog('mouth.log', 'menu', `action-failed ${label.slice(0, 24)} ${message.slice(0, 120)}`);
+      const action = parsePetMenuLabel(label);
+      const text = action
+        ? petMenuFeedback(action, { ok: false, message: `这一下没做成：${message.slice(0, 40)}` })
+        : '这一下没做成';
+      pushHint('menu', text, 'event', 3_500);
+      refreshPetMenu();
+    },
+    warn: (line) => console.warn(line),
+  });
+  ctx.effect(() => menuPoller.start());
   // 歌词默认开：重启后不再自己关（哥哥 11-02）。配置里 lyric.enabled === false 时尊重关。
   ctx.effect(() => {
     const bootConf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
@@ -4628,70 +3120,59 @@ export function apply(ctx: any): void {
     else console.log('[lyric] 开机没起来：' + started.message);
     return () => {};
   });
-  // 「接入 DSH」：初始化读一次发现文件，之后每 20 秒问一次桥（桥那边每次收到请求/改配置都会重写发现文件）
-  // 【汐儿 · 11-03】失败一律吞掉：桥没起 / 请求被中止 / 配置读不到时这里 reject 是**常态**，
-  // 不接住就是 unhandledRejection（源码形态下会让整份测试文件判红，宿主也可能被带崩）。
-  const refreshBridgeQuiet = (): void => {
-    void refreshDshBridge()
-      .then(() => refreshPetMenu())
-      .catch(() => {});
-  };
-  ctx.effect(() => {
-    refreshBridgeQuiet();
-    const timer = setInterval(refreshBridgeQuiet, 20_000);
-    // 调参热更新（哥哥 11-10 m18312）：设置页保存后 5 秒内生效，不用重启身体。
-    // 只在陪伴开着时同步，省得每 5 秒读一次配置——反正关着的时候没有帧要打分。
-    const tuneTimer = setInterval(() => {
+  // 「接入 DSH」：初始化读一次发现文件，之后每 20 秒问一次桥（桥那边每次收到请求/改配置都会重写发现文件）。
+  // 桥心跳 / 调参热更新 / 陪伴自恢复 / 落盘清理四只 timer 搬去 ./core/boot（模块化第 56 步）。
+  const bootTimers = createBootTimers({
+    bridgeTick: () => {
+      // 失败一律吞掉：桥没起 / 请求被中止 / 配置读不到时这里 reject 是**常态**，
+      // 不接住就是 unhandledRejection（源码形态下会让整份测试文件判红，宿主也可能被带崩）。
+      void refreshDshBridge()
+        .then(() => refreshPetMenu())
+        .catch(() => {});
+    },
+    tuneTick: () => {
+      // 调参热更新（哥哥 11-10 m18312）：设置页保存后 5 秒内生效，不用重启身体。
+      // 只在陪伴开着时同步，省得每 5 秒读一次配置——反正关着的时候没有帧要打分。
       if (watch && watch.status().running) watch.setTuning(watchTuning());
-    }, 5_000);
-    // 陪伴自恢复：上次是开着关掉的，就自己接着看。等眼睛就绪，最多试 12 次 × 5 秒。
-    let autoTries = 0;
-    const autoTimer = setInterval(() => {
-      autoTries += 1;
+    },
+    autoTick: () => {
+      // 陪伴自恢复：上次是开着关掉的，就自己接着看。等眼睛就绪，最多试 12 次 × 5 秒。
       const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
       const watchConf = (conf.watch ?? {}) as Record<string, unknown>;
-      if (watchConf.autoStart !== true || watchRunning()) {
-        clearInterval(autoTimer);
-        return;
-      }
-      if (servicesProvider('main').eyes.available().ready) {
-        const saved = watchConf.pace;
-        const started = startWatch(saved === 'calm' || saved === 'normal' || saved === 'dense' ? saved : undefined);
-        if (started.ok) {
-          console.log('[watch] 开机自己接着陪（上次是开着的）');
-          refreshPetMenu();
-          clearInterval(autoTimer);
-          return;
-        }
-      }
-      if (autoTries >= 12) clearInterval(autoTimer);
-    }, 5_000);
-    // 【汐儿 · 11-11 m20008】字幕、剧情梗概都落盘，定期删掉过期的（哥哥：记得定时删除）
-    void storyCache.cleanup().then((removed) => {
-      if (removed > 0) console.log('[剧情] 清掉过期文件 ' + String(removed) + ' 个');
-    }).catch(() => {});
-    // 陪伴笔记（每日 jsonl）：保留 30 天 / 总量 20MB。以前完全不删，开着陪伴就一直涨。
-    void pruneDir(watchLogDir, {
-      now: Date.now(),
-      keepDays: 30,
-      maxBytes: 20 * 1024 * 1024,
-      ext: '.jsonl',
-      log: (line) => console.log(line),
-    }).catch(() => {});
-    // 屏幕流水也按 30 天 / 20MB 收（文档 5「落盘」）
-    void pruneDir(screensDir, {
-      now: Date.now(),
-      keepDays: 30,
-      maxBytes: 20 * 1024 * 1024,
-      ext: '.jsonl',
-      log: (line) => console.log(line),
-    }).catch(() => {});
-    return () => {
-      clearInterval(timer);
-      clearInterval(autoTimer);
-      clearInterval(tuneTimer);
-    };
+      if (watchConf.autoStart !== true || watchRunning()) return 'stop';
+      if (!servicesProvider('main').eyes.available().ready) return 'retry';
+      const saved = watchConf.pace;
+      const started = startWatch(saved === 'calm' || saved === 'normal' || saved === 'dense' ? saved : undefined);
+      if (!started.ok) return 'retry';
+      console.log('[watch] 开机自己接着陪（上次是开着的）');
+      refreshPetMenu();
+      return 'started';
+    },
+    cleanups: () => [
+      // 【汐儿 · 11-11 m20008】字幕、剧情梗概都落盘，定期删掉过期的（哥哥：记得定时删除）
+      () => storyCache.cleanup().then((removed) => {
+        if (removed > 0) console.log('[剧情] 清掉过期文件 ' + String(removed) + ' 个');
+      }),
+      // 陪伴笔记（每日 jsonl）：保留 30 天 / 总量 20MB。以前完全不删，开着陪伴就一直涨。
+      () => pruneDir(watchLogDir, {
+        now: Date.now(),
+        keepDays: 30,
+        maxBytes: 20 * 1024 * 1024,
+        ext: '.jsonl',
+        log: (line) => console.log(line),
+      }),
+      // 屏幕流水也按 30 天 / 20MB 收（文档 5「落盘」）
+      () => pruneDir(screensDir, {
+        now: Date.now(),
+        keepDays: 30,
+        maxBytes: 20 * 1024 * 1024,
+        ext: '.jsonl',
+        log: (line) => console.log(line),
+      }),
+    ],
+    log: (line) => console.log(line),
   });
+  ctx.effect(() => bootTimers.start());
   // 系统通知帧：host 监听 DSH 宿主事件生成通知帧（帧契约与 shared/notify.ts 一致），写进 S 的
   // sections.notify，浏览器 1s 轮询 /state 后弹 toast。
   // 背景：DSH 0.1.5 删除浏览器侧 api.events.mux/host 事件流，改为 host 转发通道——
@@ -4700,8 +3181,7 @@ export function apply(ctx: any): void {
   // 本身没有意义（反而更烦），所以不再带 seq / 增量帧队列（改造前的 frames 数组机制已删）。
   const pushNotifyFrame = (frame: HostNotifyFrame): void => {
     state.writeSection('notify', frame);
-  }; /** 每会话 turn 级标志（goal 续跑轮判定；不参与展示，仅修正 turn/end 终局语义） */
-  const turnFlags = new Map<string, WorkStatusTurnContext>();
+  };
   /** 终态（success/error）展示窗口定时器：约 60s 后清掉该会话条目，陈旧完成态不再浮上来（Bug 2/3） */
   const terminalTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const TERMINAL_KEEP_MS = 60 * 1000;
@@ -4720,7 +3200,7 @@ export function apply(ctx: any): void {
       const sessionState = workStatus.stateOf(sessionId);
       if (sessionState === 'success' || sessionState === 'error') {
         workStatus.clear(sessionId); // 条目连同它的任务详情文案一起消失，不残留到后续活动
-        turnFlags.delete(sessionId);
+        workStatusWatcher.forget(sessionId);
         publishWorkStatus(); // 清完要写 S：否则前端一直挂着那条陈旧完成态
       }
     }, TERMINAL_KEEP_MS);
@@ -4813,57 +3293,10 @@ export function apply(ctx: any): void {
   });
   // 「想说没说」记账要用同一个卷（晚绑定，见 rememberThought）
   sessionRef = sessionStore;
-  // 长期卡片：他说「记住：…」或者设置页手填的，跨卷常驻
-  let cardCache: Card[] | undefined;
-  const cardsFile = join(userRoot, 'memory', 'cards.json');
-  const loadCards = async (): Promise<Card[]> => {
-    if (cardCache !== undefined) return cardCache;
-    try {
-      const parsed = JSON.parse(await readFile(cardsFile, 'utf8')) as { cards?: Card[] };
-      cardCache = Array.isArray(parsed.cards) ? parsed.cards : [];
-    } catch {
-      cardCache = [];
-    }
-    return cardCache;
-  };
-  const saveCards = async (cards: Card[]): Promise<void> => {
-    const { keep, archive } = splitOverflow(cards);
-    cardCache = keep;
-    await mkdir(dirname(cardsFile), { recursive: true });
-    await writeFile(cardsFile, `${JSON.stringify({ cards: keep }, null, 2)}\n`, 'utf8');
-    if (archive.length > 0) {
-      const archiveFile = join(userRoot, 'memory', 'cards-archive.json');
-      let old: Card[] = [];
-      try {
-        const parsed = JSON.parse(await readFile(archiveFile, 'utf8')) as { cards?: Card[] };
-        if (Array.isArray(parsed.cards)) old = parsed.cards;
-      } catch {
-        old = [];
-      }
-      await writeFile(archiveFile, `${JSON.stringify({ cards: [...old, ...archive] }, null, 2)}\n`, 'utf8');
-    }
-  };
-  /**
-   * 换完卷，叫她自己记 1~2 张长期卡（`by:'pet'`，11-18 待办第 11 条）。
-   *
-   * 只挑「人、习惯、约定、梗」这类以后再聊会用到的；模型胡说或超时就算了，
-   * 不阻塞换卷，也不往卡库里塞垃圾（同一句话已经在卡里就跳过）。
-   */
-  const rememberCards = async (turns: readonly { kind: string; text: string }[]): Promise<void> => {
-    const spoken = turns
-      .filter((turn) => turn.kind !== 'heard')
-      .map((turn) => `${turn.kind === 'said' ? '你' : '他'}：${turn.text.replace(/\s+/gu, ' ').trim().slice(0, 80)}`)
-      .filter((line) => line.length > 4)
-      .slice(-12);
-    // 【11-18 缺口②】门槛从 4 句放宽到 2 句（哥哥：「条数放宽，限制字数即可」）——
-    // 短聊也有值得记的东西，卡库大小交给 CARD_MAX / CARD_TOTAL_CHARS 去管。
-    if (spoken.length < 2) return;
+  /** 摘长期事实用的那条模型路（自带网关 / 借宿主聊天口），失败回 null（换卷不等它） */
+  const extractLongTermFacts = async (prompt: string): Promise<string | null> => {
     const found = findPetInstance(readAllConfig(configPaths), 'main');
-    if (found === undefined) return;
-    const prompt =
-      '下面是一段刚聊完的对话。请挑出最多两条以后再聊会用到的长期事实（他是谁、习惯、约定、梗），' +
-      '每条一行、不超过 30 字、不要编号不要解释；没有值得记的就输出一个「-」。\n\n' +
-      spoken.join('\n');
+    if (found === undefined) return null;
     let out = '';
     try {
       if (usesOwnModel(found.conf)) {
@@ -4875,11 +3308,10 @@ export function apply(ctx: any): void {
           signal: AbortSignal.timeout(12_000),
         })) {
           if (frame.type === 'text' && typeof frame.text === 'string') out += frame.text;
-          if (frame.type === 'error') return;
+          if (frame.type === 'error') return null;
         }
       } else {
-        // 转给 DSH 的模型时自己没有网关，借宿主的聊天口（11-18 缺口②：这条路原来直接 return，
-        // 卡片永远是 0 张）
+        // 转给 DSH 的模型时自己没有网关，借宿主的聊天口（11-18 缺口②：这条路原来直接 return，卡片永远是 0 张）
         const result = await generateChat(
           ctx,
           '你只从对话里摘长期事实，不写评价、不寒暄。',
@@ -4888,28 +3320,26 @@ export function apply(ctx: any): void {
           [],
           configuredModel(found.conf, 'chatModel'),
         );
-        if (result.ok !== true) return;
+        if (result.ok !== true) return null;
         out = result.text;
       }
     } catch {
-      return;
+      return null;
     }
-    const lines = out
-      .split('\n')
-      .map((line) => line.replace(/^[-\d.、*\s]+/gu, '').trim())
-      .filter((line) => line !== '' && line !== '-')
-      .slice(0, 2);
-    if (lines.length === 0) return;
-    const cards = await loadCards();
-    const known = new Set(cards.map((card) => normalizeCardText(card.text)));
-    const fresh = lines
-      .filter((line) => !known.has(normalizeCardText(line)))
-      .map((line) => makeCard({ text: line, by: 'pet' }))
-      .filter((card): card is NonNullable<typeof card> => card !== undefined);
-    if (fresh.length === 0) return;
-    await saveCards([...cards, ...fresh]);
-    noteSense(`cards pet +${fresh.length} ${fresh.map((card) => card.text.slice(0, 12)).join(' / ')}`);
+    return out;
   };
+  // 长期卡片：他说「记住：…」或者设置页手填的，跨卷常驻。
+  // 卡库读写与「换完卷叫她自己记卡片」搬去 ./memory/cards（模块化第 26 步），宿主只留路径与模型路。
+  const cardsFile = join(userRoot, 'memory', 'cards.json');
+  const cardStore = createCardStore({
+    file: cardsFile,
+    archiveFile: join(userRoot, 'memory', 'cards-archive.json'),
+    extract: extractLongTermFacts,
+    note: (line) => noteSense(line),
+  });
+  const loadCards = cardStore.load;
+  const saveCards = cardStore.save;
+  const rememberCards = cardStore.remember;
 
   /** 【刚聊过】最多带几条（哥哥 m33631：整卷 3,443 字把人设挤成零头，越聊越像复读机） */
   const RECENT_TURNS = 12;
@@ -4967,6 +3397,13 @@ export function apply(ctx: any): void {
       const notes = all
         .filter((t) => t.source === 'watch' && nowMs - t.at <= 10 * 60 * 1000)
         .map((t) => t.text);
+      // 【11-26 漏洞 3】只看 watch 记忆不够：真正被照念的是**屏幕流水**（screens/<日>.jsonl 的 note），
+      // 而那份流水和 watch 记忆是两条独立的记录——只有屏幕流水、没写 watch 记忆的时候，
+      // 回声过滤等于没开。这一句把流水也并进参照集（同一 10 分钟窗口）。
+      const screens = await readScreens(screensDir, dayOf(nowMs));
+      for (const note of screens) {
+        if (nowMs - note.at <= 10 * 60 * 1000 && note.note.trim() !== '') notes.push(note.note);
+      }
       if (notes.length > 0) {
         const kept = turns.filter((t) => !(t.role === 'pet' && looksLikeEcho(t.text, notes)));
         if (kept.length !== turns.length) {
@@ -4991,7 +3428,8 @@ export function apply(ctx: any): void {
     // 【11-18 待办第 2 条】改读屏幕流水；只取最新 3 条、10 分钟窗口（拼块和文案都在 pipeline/screens.ts）
     const notes = await readScreens(screensDir, dayOf(nowMs));
     if (notes.length === 0) return '';
-    return screenBlock(notes, nowMs, SIGHT_WINDOW_MS, 3);
+    // 【11-26 哥哥 m02205】3 条 → 5 条：陪伴那一拍要「知道刚才干了什么」，画面笔记多看两条
+    return screenBlock(notes, nowMs, SIGHT_WINDOW_MS, 5);
   };
 
   /** 把一次读写封进串行队列（同进程内防交错），返回 fn 的结果 */
@@ -5029,219 +3467,183 @@ export function apply(ctx: any): void {
     return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 5;
   };
 
-  /** 生成/返回某宠物的一句碎碎念（周期 GET 与菜单手动触发共用的同一逻辑）：
-   *  每只宠物独立生成（人设 = 它自己的 whisperPrompt，没写回落到所属条目）。生成成功就写进 S 的 pets.<id>.say——
-   *  碎碎念 / 命令气泡 / 对话回复在前端本来就是**同一条展示链路**（同一个 triggerWhisper、
-   *  同一个气泡槽、同一批 events.whisper 动画），所以合并成同一个叶子；"周期内不重复"由
-   *  调度侧的 lastWhisperAt 保证，不再需要一份 whisperCache（多端共享也由 S 天然保证）。
-   *  【本鱼改造 · 10-30 只走本地】哥哥的原话：「只走本地，用户可以自己写入（桌宠只负责在池子里抽卡）」。
-   *  所以碎碎念**不再有模型兜底**：池子空着就是安静，不偷偷去调云端、不花一分钱。
-   *  想换台词就改池文件（`$DSH_HOME/dsh-pet/碎碎念池.json`，按 mtime 自动重读，不用重启）。
-   *
-   *  失败**带回真实 reason**（含 `unknown-pet`：目标宠物在"校验那次读"与这里之间被删掉了）。
-   *  成功**带回生成的文本**（与同时写进叶子的那份完全相同）——调用方拿到就不必再拉一拍 /state。 */
-  const publishWhisper = async (
-    petId: string,
-  ): Promise<
-    | { ok: true; text: string; image?: string }
-    | {
-        ok: false;
-        reason: 'provider-missing' | 'generate-error' | 'unknown-pet' | 'empty-pool' | 'mouth-busy';
-        message?: string;
-      }
-  > => {
-    const cfg = readAllConfig(configPaths);
-    const found = findPetInstance(cfg, petId);
-    // 宠物在"校验那次读"（requirePet / resolveActivePetId / 周期调度各自读的那一份）与这里之间被删了
-    // ——配置随时可能被设置页 / 右键菜单 / 手改文件改动，两次读之间就是窗口。
-    // **明确失败：不生成、不写 S**。写下去就是一只已不存在宠物的幽灵叶子（/state 里常驻到进程重启）。
-    if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
-    // 【本鱼改造 · 碎碎念池】池文件在 → 随机取一句就用，**一个字都不叫模型**（省 token，也更快出话）。
-    // 池里有条目但一条都不可用（既没字也没图）→ 明确回 empty-pool，不退化成"静默去叫模型"：
-    // 那样用户改坏池文件后既看不到原因、又白花钱。
-    const poolItems = readWhisperPool(whisperPoolFile, whisperPoolCache);
-    if (poolItems.length > 0) {
-      const said = pickFromWhisperPool(
-        poolItems,
-        memePoolFor(found.entry, found.conf),
-      );
-      if (!said) {
-        return { ok: false, reason: 'empty-pool', message: '碎碎念池里没有可用的句子' };
-      }
-      // 【汐儿 · 11-20 m30910】碎碎念是 1 级：她正在说话（陪伴 / 一眼看 / 对话）时**整条让位**——
-      // 以前这里无条件 epoch+=1，等于把正在念的那句掐掉，看着就像「陪伴的话被碎碎念挤掉了」。
-      if (speakBusy()) {
-        noteSpeak('reject key=whisper priority=low reason=mouth-busy');
-        return { ok: false, reason: 'mouth-busy', message: '正在说话，碎碎念这次跳过' };
-      }
-      epoch += 1; // 碎碎念是「立刻说」：推一代，让还在合成中的旧句让位（哥哥 10-31 说的抢气泡）
-      writeSayNow(petId, said as unknown as Record<string, unknown>);
-      return { ok: true, ...said };
-    }
-    // 【本鱼改造 · 10-30 只走本地】独立模式下**到此为止**：池子空着就安静，不偷偷调云端。
-    // 哥哥的原话是「只走本地，用户可以自己写入（桌宠只负责在池子里抽卡）」——所以这里
-    // 绝不能回落成模型生成：那样既是"偷偷花钱"，也让"我明明关了 AI 它还在说话"变成怪事。
-    // 插件模式（ctx.standaloneAi 不存在）保持老行为不动：那边一直是主人自己配的会话模型。
-    // 【11-18 收口】碎碎念**两种模式都到此为止**：池空就安静，不回落模型。
-    // 哥哥的原话「碎碎念就是个单纯的本地计时冒泡的」——它是 1 级（最不重要），
-    // 花 token 让模型编一句嘟囔，既不值当，也让「我关了 AI 它还在说话」变成怪事。
-    // 池文件坏了 / 没写，回 empty-pool 让人一眼看出原因（别静默成功）。
-    return { ok: false, reason: 'empty-pool', message: '碎碎念池里没有可用的句子' };
-  };
+  /** 碎碎念出一句（实现与坑都在 ./whisper/publish 的文件头）：宿主只递池、嘴的状态与写叶子的手 */
+  const publishWhisper = async (petId: string): Promise<WhisperResult> =>
+    publishWhisperToSay(
+      {
+        findPet: (id) => findPetInstance(readAllConfig(configPaths), id) as unknown as WhisperPet | undefined,
+        pool: () => readWhisperPool(whisperPoolFile, whisperPoolCache),
+        memes: (pet) => memePoolFor(pet.entry, pet.conf),
+        speakBusy: () => speakBusy(),
+        noteSpeak: (line) => noteSpeak(line),
+        bumpEpoch: () => {
+          epoch += 1;
+        },
+        writeSay: (id, data) => {
+          const text = typeof data.text === 'string' ? data.text : '';
+          if (text.trim() === '') return;
+          const image = typeof data.image === 'string' ? data.image : undefined;
+          void centerSay({
+            text,
+            voice: false,
+            priority: 'low',
+            source: 'mutter',
+            petId: id,
+            level: 1,
+            ...(image === undefined ? {} : { image }),
+          });
+        },
+      },
+      petId,
+    );
 
   /** 与某只宠物对话：截取最近记忆 → 生成回复 → 写入记忆 → 把回复写进 S 的 pets.<id>.say。
    *  供 POST /chat（动作端点）与 /chat 命令共用同一条路径（锁内读写，防两端交错写盘）。
    *  配图（chatImageEnabled 开启时）：把表情包清单交给模型按语境选一张，命中池内才随回复写回。
    *  成功**带回回复文本**（与同时写进叶子的那份完全相同）——调用方拿到就不必再拉一拍 /state。 */
-  const chatWithPet = async (
-    petId: string,
-    text: string,
-  ): Promise<
-    | { ok: true; text: string; image?: string }
-    | { ok: false; reason: 'provider-missing' | 'generate-error' | 'unknown-pet'; message?: string }
-  > =>
-    withMemoryLock(async () => {
-      touchUser();
-      // 【汐儿 · 11-17 第 2 批】等级由「听」这里定好交出去，想和嘴都不许改（哥哥批注三）。
-      const heard = earEvent(text);
-      registry.emitSense(heard);
-      // 【汐儿 · 11-17 第 4 批】「记住：…」收进长期卡片；听到的话进这一卷
-      const remember = parseRemember(text);
-      if (remember !== undefined) {
-        const card = makeCard({ text: remember, by: 'user' });
-        if (card !== undefined) void loadCards().then((cards) => saveCards([...cards, card])).catch(() => {});
-      }
-      void sessionStore.append({ kind: 'heard', text }).catch(() => {});
-      const memoryBlock = await memoryBlockFor(text).catch(() => '');
-      // 从「收到话」到「开口」之间是空窗（模型要几秒）：先挂【在想】，开口那一刻撤（见 runSpeakTextInner）
-      setEarPhase('think');
-      const cfg = readAllConfig(configPaths);
-      const found = findPetInstance(cfg, petId);
-      // 宠物在"校验那次读"与这里之间被删了——本函数还要先排 withMemoryLock 的串行队列（等前一次生成
-      // 跑完，窗口可能是**秒级**），所以这一支是真会命中的。
-      // **明确失败：不生成、不写记忆也不写叶子**。否则会在 memory.json 里**永久**留下一个已删宠物的
-      // 分桶，外加一只幽灵叶子（/state 里常驻到进程重启）。
-      if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
-      // 「接入 DSH」开着：桌宠的话交给 DSH 本鱼，回复由桥在回合结束时送回气泡——这边不生成、
-      // 也不写 pet 记忆（在 DSH 会话里聊什么，由 DSH 自己记；这里只记"我说了什么"）。
-      if (dshBridgeUrl !== '' && (dshBridge.enabled || (!dshBridge.available && dshBridgeWanted))) {
-        const sent = await sayToDsh(dshBridgeUrl, text);
-        if (sent) {
-          await memoryStore.remember({ role: 'user', text, source: 'chat' });
-          // 回一句占位话给调用方：/chat 的调用方（热键「听」的听.py）拿空文本会当成"她没回话"
-          // 报错。真正的内容等桥在回合结束时送回气泡/嗓子，这里只负责"我知道你在说了"。
-          // 不写 pet 记忆（DSH 会话那边自己记），也不念出来（念就成第二份声音了）。
-          pushHint('status', '转给 DSH 了，等她回话', 'event', 2_200);
-          dropHint('think');
-          // 状态也要一起撤：不撤的话接下来 45 秒里非 urgent 的声音全被挡（她自己也说不出来）
-          setEarPhase('idle');
-          return { ok: true as const, text: '（已转给本鱼，等她回话）' };
-        }
-        // 11-03：DSH 没开 / 桥插件没响应 → **降级自己答**，别把「DSH 那边没接住」丢给用户当错误。
-        // 桥的状态顺手刷新一次，菜单和下一轮就知道它掉线了。
-        dshBridge = await fetchDshBridgeState(dshBridgeUrl);
-        pushHint('status', 'DSH 没开，先自己答', 'event', 2_400);
-      }
-      // 11-09：上下文改成「最近 30 分钟」时间窗，chatMemoryRounds 那一档不再截历史
-      // 人设：实例级 whisperPrompt 优先，没写回落所属条目（与碎碎念同一拼装）
-      // + 「刚看到」：最近 10 分钟的识图笔记（只进 system，不进历史）
-      // 「上网查」：不再用关键词猜意图，改成**把搜索当工具交给她**（哥哥 m20199）——
-      // 工具说明拼进 system，她需要查时只回一行 [[web_search: 查询词]]，宿主看见才真去搜。
-      // 不查的时候一轮就结束：不多花模型调用，更不花网络。
-      const searchOn = searchEnabled();
-      // 聊天不看屏幕笔记（哥哥 11-17 m24834）：只带自己的会话上下文 + 卡片
-      // 【汐儿 · 11-17 m26171】说话规矩两处共用（聊天 + 陪伴），以前聊天一条没有 → 像客服
-      const live = await liveContext();
-      const baseSystem =
-        petSystemPrompt(found) +
-        memoryBlock +
-        '\n\n' +
-        STYLE_RULES +
-        '\n\n' +
-        reasonBlock({ kind: 'chat', idleMs: lastIdleMs }) +
-        contextBlock(live.line);
-      const system = searchOn ? baseSystem + '\n\n' + SEARCH_TOOL_HINT : baseSystem;
-      // 配图：开关关闭 → 空池（指令与解析都不介入，与旧行为逐字一致）；目录链按所属条目取。
-      // 张数上限（chatImageLimit，0 = 不限制）：整张清单每条消息都要附，截断后费用上限可控。
-      const pool =
-        found.conf.chatImageEnabled === true
-          ? limitPool(memePoolFor(found.entry, found.conf), Number(found.conf.chatImageLimit))
-          : [];
-      // 历史 = 最近 30 分钟：对话、看一眼、陪伴说的话共用这一个池（哥哥 11-09：不要隔离开）
-      const list = await recentMessages();
-      // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
-      // 【汐儿 · 11-17 第 3 批】每问一次就开一轮「想」：他再开口时，上一轮没算完的自动作废。
-      // 【汐儿 · 11-20 半流式】只预热首句：后面的句子播放时要串在首句后面合成，
-      // 提前跑既白合成一遍、又会两句同时把嗓子堵住（11-15 实测首句等 21.7 秒就是这么来的）。
-      let warmFirstUsed = false;
-      const warmFirstSentence = (line: string): void => {
-        if (warmFirstUsed) return;
-        warmFirstUsed = true;
-        warmSynth(line);
-      };
-      const ask = async (sys: string) => {
-        const mine = mind.begin('main', heard.level);
-        try {
-          return usesOwnModel(found.conf)
-            ? await generateChatViaGateway(gatewayFor(found.conf), sys, list, text, pool, undefined, mine.signal, warmFirstSentence)
-            : await generateChat(ctx, sys, list, text, pool, configuredModel(found.conf, 'chatModel'));
-        } finally {
-          mine.end();
-        }
-      };
-      let generated = await ask(system);
-      if (!generated.ok) {
-        dropHint('think');
-        // 生成失败也要撤 ear 状态，否则接下来 45 秒里她一句都说不出来
-        setEarPhase('idle');
-        return generated;
-      }
-      // 她点名要查：搜一次（2 秒封顶），把资料塞回去请她用自己的话答。最多查一轮，防死循环。
-      if (searchOn) {
-        const call = parseToolCall(generated.text);
-        if (call !== null) {
-          const outcome = await searchRunner.run(call.query).catch(() => null);
-          if (outcome !== null) {
+  /**
+   * 聊天一轮的接线（流程在 `mind/chat.ts`，这里只把宿主的手递过去）。
+   *
+   * 收话、定级、「记住：…」、记忆锁、桥、模型、搜索、写记忆、出声，全在模块里；
+   * 宿主这一层只回答"记忆怎么取""图怎么变成模型能吃的一格""这一轮给模型什么"。
+   */
+  const chatWithPet = async (petId: string, text: string): Promise<ChatOutcome> =>
+    withMemoryLock(async () =>
+      mindChat(
+        {
+          touchUser,
+          hear: (line) => {
+            const heard = earEvent(line);
+            registry.emitSense(heard);
+            return heard;
+          },
+          rememberFrom: (line) => parseRemember(line),
+          saveRemember: (line) => {
+            const card = makeCard({ text: line, by: 'user' });
+            if (card !== undefined) {
+              void loadCards()
+                .then((cards) => saveCards([...cards, card]))
+                .catch(() => {});
+            }
+          },
+          appendHeard: (line) => {
+            void sessionStore.append({ kind: 'heard', text: line }).catch(() => {});
+          },
+          memoryBlock: (line) => memoryBlockFor(line),
+          setEarPhase: (phase) => setEarPhase(phase),
+          findPet: (id) => findPetInstance(readAllConfig(configPaths), id) as unknown as ChatPeer | undefined,
+          takeHeld: () => takeHeldLook(),
+          sendImageEnabled: () => lookSendImageEnabled(),
+          imagePart: async (peer, shot) => {
+            const conf = (peer as { conf: Record<string, unknown> }).conf;
+            if (ctx.standaloneAi?.isReady?.() === true) {
+              // 独立模式（自己填 key）没有宿主附件服务：把图本身（base64）捎过去。
+              // 那边问不出模型的 inputModalities，所以不预先拦：接口不收图时 generateChat 会退成纯文字重跑。
+              const img = screenImageDataBlock(shot);
+              return img.ok ? { ok: true as const, block: img.block } : { ok: false as const, message: img.message };
+            }
+            const sel = configuredModel(conf, 'chatModel') ?? ctx.agentDefaultModel.currentSelection();
+            const sees = await modelSeesImages(ctx, sel.provider, sel.model);
+            if (sees === false) return { ok: false as const, message: '这个模型不支持看图，只发描述' };
+            const img = await screenImageBlock(ctx, shot);
+            return img.ok ? { ok: true as const, block: img.block } : { ok: false as const, message: img.message };
+          },
+          hint: (line, ms) => pushHint('status', line, 'event', ms),
+          dropThink: () => dropHint('think'),
+          toBridge: async (line, held) => {
+            // 「接入 DSH」开着：这边不生成也不写 pet 记忆，回复由桥在回合结束时送回气泡
+            if (dshBridgeUrl === '' || !(dshBridge.enabled || (!dshBridge.available && dshBridgeWanted))) return false;
+            // 刚一眼看的那张图还按着：图 + 他这句拼成一条发过去（描述留着当纯文本模型的兜底）
+            const merged = chatHandoffText(line, held);
+            const sent = await sayToDsh(dshBridgeUrl, merged, held === null ? [] : [held.shot]);
+            if (sent) return true;
+            // DSH 没开 / 桥插件没响应 → 降级自己答；顺手刷新一次桥状态，菜单和下一轮就知道它掉线了
+            dshBridge = await fetchDshBridgeState(dshBridgeUrl);
+            pushHint('status', 'DSH 没开，先自己答', 'event', 2_400);
+            return false;
+          },
+          searchOn: () => searchEnabled(),
+          system: async (peer, memoryBlock, search) => {
+            // 人设：实例级 whisperPrompt 优先，没写回落所属条目（与碎碎念同一拼装）
+            // 聊天不看屏幕笔记（哥哥 11-17 m24834）：只带自己的会话上下文 + 卡片
+            const live = await liveContext();
+            const base = chatSystem({
+              persona: petSystemPrompt(peer as ReturnType<typeof findPetInstance> & object),
+              memory: memoryBlock,
+              reason: reasonBlock({ kind: 'chat', idleMs: lastIdleMs }),
+              context: contextBlock(live.line),
+              search: false,
+            });
+            const system = search ? base + '\n\n' + SEARCH_TOOL_HINT : base;
+            notePrompt('chat', system);
+            return system;
+          },
+          // 配图：开关关闭 → 空池（指令与解析都不介入，与旧行为逐字一致）；张数上限 0 = 不限制
+          pool: (peer) => {
+            const { conf, entry } = peer as { conf: Record<string, unknown>; entry: string };
+            return conf.chatImageEnabled === true ? limitPool(memePoolFor(entry, conf), Number(conf.chatImageLimit)) : [];
+          },
+          ask: async (peer, input) => {
+            const { conf } = peer as { conf: Record<string, unknown> };
+            // 历史 = 最近 30 分钟：对话、看一眼、陪伴说的话共用这一个池（哥哥 11-09：不要隔离开）
+            const list = await recentMessages();
+            const mine = mind.begin('main', input.level as Level);
+            try {
+              const result = usesOwnModel(conf)
+                ? await generateChatViaGateway(
+                    gatewayFor(conf),
+                    input.system,
+                    list,
+                    input.question,
+                    input.pool as MemeEntry[],
+                    undefined,
+                    mine.signal,
+                    input.warm,
+                    input.shot,
+                  )
+                : await generateChat(
+                    ctx,
+                    input.system,
+                    list,
+                    input.question,
+                    input.pool as MemeEntry[],
+                    configuredModel(conf, 'chatModel'),
+                    input.images as ChatImagePart[],
+                  );
+              noteUsage('chat', result);
+              return result;
+            } finally {
+              mine.end();
+            }
+          },
+          warmFirst: (line) => warmSynth(line),
+          toolCall: (line) => parseToolCall(line),
+          search: async (query) => {
+            const outcome = await searchRunner.run(query).catch(() => null);
+            if (outcome === null) return null;
             logChatSearch(
               `q=${outcome.query} ok=${outcome.ok} reason=${outcome.reason ?? '-'} hits=${outcome.hits} engine=${outcome.engine} cached=${outcome.cached} ms=${outcome.ms}`,
             );
-            const follow = [
-              baseSystem,
-              '',
-              outcome.note,
-              '',
-              '（这是你要查的东西，用你自己的话讲给他听；别照念标题，别编没查到的细节。）',
-            ].join('\n');
-            const second = await ask(follow);
-            if (second.ok) generated = second;
-          }
-        }
-      }
-      // 记忆只存正文（配图属展示层，不进上下文——否则下次请求会把标记当历史读回去）
-      await memoryStore.remember({ role: 'user', text, source: 'chat' });
-      // 【汐儿 · 11-16 夜 m24648】如果这句基本是在照念屏幕上的字（验收清单、报错、测试结果），
-      // 不存进「她说的话」——存了就变成下一轮的历史，她会自己喂自己，一句接一句念下去。
-      {
-        const sightNotes = (await memoryStore.today(200))
-          .filter((t) => t.source === 'watch' && Date.now() - t.at <= 10 * 60 * 1000)
-          .map((t) => t.text);
-        if (looksLikeEcho(generated.text, sightNotes)) {
-          noteBubble('echo-skip memory');
-        } else {
-          await memoryStore.remember({ role: 'pet', text: generated.text, source: 'chat' });
-        }
-      }
-      // 【汐儿 · 11-16 晚 m24151】**回话本身就是等待的结束**：先把「在听 / 在想」撤掉再说话。
-      // 不撤的话，下面的 sayWithVoice 走 normal 优先级，会被 earMuted() 的闸挡回来
-      //（ear-busy，不出声也不冒泡）→ show() 永远不执行 → 状态永远停在【在想】= 死锁。
-      setEarPhase('idle');
-      dropHint('think');
-      // 回复由 runSpeakTextInner 在**每句真的开播**时逐句写卷（11-18 m27977 统一口径），
-      // 这里不再整段再记一次，否则卷里每条回复都会出现两遍。
-      void sayWithVoice(petId, generated.text, generated.image, priorityFor(heard.level));
-      // 同一份文本随返回值带出（叶子由 sayWithVoice 写，不是二选一）
-      return { ok: true as const, text: generated.text, ...(generated.image ? { image: generated.image } : {}) };
-    });
+            return { note: outcome.note };
+          },
+          followSystem: (base, note) => searchFollowSystem(base, note),
+          rememberUser: (line) => memoryStore.remember({ role: 'user', text: line, source: 'chat' }),
+          rememberPet: (line) => memoryStore.remember({ role: 'pet', text: line, source: 'chat' }),
+          sightNotes: async () =>
+            (await memoryStore.today(200))
+              .filter((t) => t.source === 'watch' && Date.now() - t.at <= 10 * 60 * 1000)
+              .map((t) => t.text),
+          looksLikeEcho,
+          noteBubble,
+          say: (id, line, image, level) => {
+            // 回复由 runSpeakTextInner 在每句真的开播时逐句写卷，这里不再整段再记一次
+            void sayWithVoice(id, line, image, priorityFor(level as Level));
+          },
+        },
+        petId,
+        text,
+      ),
+    );
 
   /**
    * 当前生效宠物列表 = readAllConfig 成品拍平（main + 文件宠物全部条目；合并器已保证 id 唯一、
@@ -5266,69 +3668,26 @@ export function apply(ctx: any): void {
   };
 
   /**
-   * 刷新余额并写入 S —— host 侧**唯一**的余额查询点。
-   *
-   * 改造前是每个客户端各自按自己的定时器去查（浏览器一个 + 桌面每窗口一个）：同一份外部 API
-   * 被重复请求、两端还可能看到新旧不一致的数据。现在只有这里查，两端都从 /state 读同一份结果。
-   *
-   * 失败也写进 S（reason 区分 unsupported / credential-missing / fetch-error）——余额不可用要弹
-   * 文字说明气泡，不能静默；意外异常同样落成 fetch-error，不吞。
-   *
-   * @param manual 这次刷新是不是"用户要的"（/balance 命令、桌面「查看余额」菜单）。
-   *   标记随数据一起写进叶子：只有 host 知道是谁要的，前端据此决定余额不可用时要不要**必弹**
-   *   文字说明（decideBalanceNotice 的 explicit；周期刷新则只在原因变化时弹一次，免得反复刷屏）。
+   * 账号身份与余额刷新都搬去 balance/refresh.ts（第 30 步）：这里只递「当前服务商 / 凭证 / 账号服务 / 写到哪」。
+   * 语义一字不动：manual 多带一个 manual:true；查询本身抛错落 fetch-error / provider=unknown。
    */
-  /**
-   * 账号服务要求的调用方身份（`AccountClientMetadata`）：Platform 用它派生五个客户端头，
-   * 只影响**请求来源标识**与**服务端本地化文案**，不参与余额数值与币种。
-   *
-   * - version：本插件版本（读自身 package.json；读不到回落 '0.0.0'——该字段只是标识）
-   * - locale：本插件是中文产品，固定 `zh-CN`（Platform 侧归一到 zh_CN）
-   * - timezoneOffsetSeconds：本机 UTC 偏移（东八区为 +28800）
-   */
-  const accountClientMetadata = (): { version: string; locale: string; timezoneOffsetSeconds: number } => {
-    let version = '0.0.0';
-    try {
-      const raw = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')) as { version?: unknown };
-      if (typeof raw.version === 'string' && raw.version.length > 0) version = raw.version;
-    } catch {
-      // 读不到不影响查询：version 只是平台侧的来源标识
-    }
-    return { version, locale: 'zh-CN', timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 };
+  const balanceDeps: BalanceDeps = {
+    packageRoot: PACKAGE_ROOT,
+    selection: () => ctx.agentDefaultModel.currentSelection(),
+    resolveCredential: async (ref) => {
+      const rc = await ctx.credentials.resolve(credentialRef(ref));
+      return rc?.value;
+    },
+    // `deepseek-account`（免费额度 / 平台登录）没有 API Key：凭证是 DSH 账号服务持有的授权记录。
+    // 账号服务是**可选**服务（软取，不放进 inject）——没装账号插件时它不在场，回 undefined 由上层报错。
+    accountBalance: async (meta) => {
+      const account = ctx.get('deepseekAccount', false);
+      if (!account) return undefined;
+      return account.getBalance(meta) as Promise<unknown>;
+    },
+    write: (result) => state.writeSection('balance', result),
   };
-
-  const refreshBalance = async (manual = false): Promise<void> => {
-    const mark = <T>(v: T): T | (T & { manual: true }) => (manual ? { ...v, manual: true } : v);
-    try {
-      const sel = ctx.agentDefaultModel.currentSelection();
-      const result = await queryBalance(
-        sel.provider,
-        async (ref) => {
-          const rc = await ctx.credentials.resolve(credentialRef(ref));
-          return rc?.value;
-        },
-        // `deepseek-account`（免费额度 / 平台登录）没有 API Key：它的凭证是 DSH 账号服务
-        // 持有的授权记录，只能经 getBalance 查询。账号服务是**可选**服务（软取，不放进
-        // inject）——没装账号插件时它不在场，此时该路由报 credential-missing 而不是崩。
-        async () => {
-          const account = ctx.get('deepseekAccount', false);
-          if (!account) return undefined;
-          return account.getBalance(accountClientMetadata());
-        },
-      );
-      state.writeSection('balance', mark(result));
-    } catch (e) {
-      state.writeSection(
-        'balance',
-        mark({
-          ok: false,
-          provider: 'unknown',
-          reason: 'fetch-error',
-          message: e instanceof Error ? e.message : String(e),
-        }),
-      );
-    }
-  };
+  const refreshBalance = (manual = false): Promise<void> => refreshBalanceImpl(balanceDeps, manual);
 
   /** 当前交互桌宠 id：/pet 已选且仍存在 → 该宠物；未选/已失效 → 有效宠物列表第一只（进程内，重启回默认） */
   const resolveActivePetId = (): string => {
@@ -5349,18 +3708,16 @@ export function apply(ctx: any): void {
   };
 
   let hasDesktopPet = false;
-  /**
-   * 桌面模式是否**曾经**成功启动过（粘性，仅本插件生命周期内有效）。
-   * 把「没有桌面宠物就不启动」放宽成「从来没有过桌面宠物才不启动」：桌面宠物被全部改成
-   * web/none 之后，Helper 仍会带着空宠物列表重启并常驻——因为托盘（桌面端显示开关）是此时
-   * 唯一还能把宠物切回桌面的入口，Helper 一退它就没了。
-   * 纯浏览器用户（从未有过桌面宠物）不受影响：照旧不探测、不下载、不拉起 Electron。
-   */
-  let desktopModeEverActive = false;
+  /** 配置里到底有没有宠物（不管 display）——【11-26 哥哥选 A】有这个就拉起壳，托盘才在 */
+  let hasAnyPet = false;
+  // 以前这里有个「桌面模式曾经开过」的粘性标志（只在本次进程内有效），拿它决定隐藏后要不要留 Helper。
+  // 【11-26 哥哥选 A】改成看 hasAnyPet：粘性标志一重启就丢，隐藏后冷启动就再也起不来（没托盘 = 没入口）。
   const refreshDesktop = (): void => {
     hasDesktopPet = false;
     try {
-      hasDesktopPet = effectivePetList().some((p) => isDesktopVisible(p.display));
+      const pets = effectivePetList();
+      hasAnyPet = pets.length > 0;
+      hasDesktopPet = pets.some((p) => isDesktopVisible(p.display));
     } catch (e) {
       ctx.logger?.warn?.(`[dsh-pet] 宠物配置非法，桌面模式已跳过：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -5378,191 +3735,77 @@ export function apply(ctx: any): void {
     }
   };
 
-  let helper: HelperProcess | undefined;
-  let startRetryTimer: NodeJS.Timeout | undefined;
-  let electronEnsure: Promise<void> | undefined;
-  let disposed = false;
-  /** 「无图形环境」提示只在进程生命周期内打一次，避免守护循环刷屏 */
-  let displayWarned = false;
-
-  /** 用已确认存在的 Electron 路径拉起桌面 Helper（每只桌面宠物一个局部小窗口）。 */
-  const launchHelper = (electronPath: string | undefined): void => {
-    if (helper || disposed) return;
-    if (!hasDesktopPet && !desktopModeEverActive) return; // 无桌面宠物且桌面模式从未启用过：不启动
-    const port = typeof ctx.webServer?.port === 'number' ? ctx.webServer.port : 0;
-    if (!port || port <= 0) {
-      // webServer 可能尚未完成监听（OS 分配端口时 port 短暂为 0）：延迟重试。
-      if (!startRetryTimer) {
-        startRetryTimer = setTimeout(() => {
-          startRetryTimer = undefined;
-          launchHelper(electronPath);
-        }, 500);
-        startRetryTimer.unref?.();
-      }
-      return;
-    }
-    const origin = `http://127.0.0.1:${port}`;
-    // 右键「打开网站」交出去的是裸 origin：DSH 只在 `GET /` 接受本进程的启动令牌，换发绑定 authority 的
-    // 签名 Cookie，其余请求一律 401 —— 默认浏览器没有该 authority 的 Cookie 时必然打不开（#87）。
-    // 令牌等价登录态：只经子进程环境变量递到 helper 内存，不落盘、不进日志；authority 必须保持
-    // 127.0.0.1（与 localhost 算两套 Cookie），故这里传 origin 而不是另拼地址。
-    const siteUrl = ctx.connection.authenticatedUrl(origin);
-    // 桌面渲染端也从同一份 handlePetRoute 拿成品配置（每只宠物一个局部小窗口；经管道，不走 HTTP——
-    // DSH Desktop 2.0.3+ 会拦插件自拉进程的裸 HTTP 请求，浏览器访问闸门只放行带令牌的请求）
-    const configUrl = `${origin}${ROUTE_PREFIX}/config`;
-    helper = new HelperProcess(
-      {
-        electronPath,
-        env: {
-          DSH_PET_CONFIG_URL: configUrl,
-          // 已鉴权站点 URL（含本进程启动令牌）：只供 helper 的「打开网站」使用，任何日志都不许出现它
-          DSH_PET_SITE_URL: siteUrl,
-          // 宿主形态决定工具项「打开网站」的去向（同名菜单项，两端两种语义）：
-          //   desktop = 宿主是 DSH 桌面应用 → 唤起桌面应用主窗口（helper 走 dsh://open，见 main.js）
-          //   site    = dsh web / 独立模式 → 系统默认浏览器打开站点（原行为，别破坏）
-          DSH_PET_OPEN_TARGET: isDesktopHost() ? 'desktop' : 'site',
-          DSH_PET_SCALE: '1',
-          // 打开 bridge 协议：main.js 注册 dsh-pet-bridge scheme，把渲染端请求经管道转给宿主
-          DSH_PET_BRIDGE: '1',
-          // 每只桌面宠物一个局部小窗口：透传宠物列表（[{id,size}]）
-          DSH_PET_PETS: JSON.stringify(desktopPetList()),
-          // 独立版才有的托盘两项（「设置」/「退出」）。地址带令牌，**只经环境变量进壳内存**：
-          // 不落盘、不进日志、不走 HTTP（与 DSH_PET_SITE_URL 同一条纪律）。
-          // 插件模式下这两个 key 根本不存在，壳里对应的菜单项也就不出现。
-          ...(ctx.standalonePetTray
-            ? {
-                // 设置合成一页后，托盘只认这一个地址（壳里也只留一个「设置…」）。
-                // AI_SETTINGS 仍传但指向同一页：老版本壳读它也不会打开一份"第二份配置"。
-                DSH_PET_TRAY_SETTINGS: String((ctx.standalonePetTray as { settingsUrl: () => string }).settingsUrl()),
-                DSH_PET_TRAY_AI_SETTINGS: String((ctx.standalonePetTray as { settingsUrl: () => string }).settingsUrl()),
-                // 热键从哪读：ear.js 原来写死读插件目录的 companion.json，独立版没有那个文件
-                // （等于永远用默认 Alt+T/Alt+G，设置页改了也没处生效）。改指向我们自己的
-                // hotkeys.json，由宿主在起壳前按配置写好；ear 每 5 秒重读一次，改了不用重启。
-                DSH_PET_EAR_CONFIG: join(userRoot, 'hotkeys.json'),
-                // 令牌：壳里所有写操作的 POST（点菜单/换显示位/退出）都要带 x-dsh-pet-token，
-                // 否则被门禁挡成 403——热键「按了没反应」就是这个（键收到了，POST 被吞）。
-                // 只进内存：不落盘、不进日志、不回显到任何页面。
-                ...(typeof (ctx.standalonePetTray as { token?: () => string }).token === 'function'
-                  ? { DSH_PET_API_TOKEN: String((ctx.standalonePetTray as { token: () => string }).token()) }
-                  : {}),
-              }
-            : {}),
-        },
-        // bridge 协议处理器 = HTTP 路由同一份 handlePetRoute（业务逻辑唯一，两端天然一致）；
-        // 素材过文件路径（main.js 自行读盘），json/text 过 body
-        bridgeHandler: async (req) => {
-          const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', req.body);
-          if (result.kind === 'file') {
-            // file 分支恒 200（404/400 已由 text 分支表达）
-            return { id: req.id, status: 200, contentType: result.contentType, file: result.file };
-          }
-          if (result.kind === 'text') {
-            return { id: req.id, status: result.status, contentType: 'text/plain; charset=utf-8', body: result.body };
-          }
-          if (result.kind === 'none') {
-            // 无需应答：管道侧不传 abort signal，正常到不了这里；保底给个空 204
-            return { id: req.id, status: 204, contentType: 'text/plain; charset=utf-8', body: '' };
-          }
-          return {
-            id: req.id,
-            status: result.status,
-            contentType: 'application/json; charset=utf-8',
-            body: JSON.stringify(result.obj),
-          };
-        },
-      },
-      ctx.logger ?? console,
-    );
-    try {
-      helper.start();
-      desktopModeEverActive = true; // 此后即使桌面宠物清零也保留 Helper：托盘常驻，可随时切回来
-      ctx.logger?.info?.(`dsh-pet desktop helper started (config: ${configUrl})`);
-    } catch (e) {
-      ctx.logger?.warn?.(`dsh-pet desktop helper start failed: ${e instanceof Error ? e.message : String(e)}`);
-      helper = undefined;
-    }
-  };
-
-  /** 拉起桌面 Helper：先探测本机 Electron；缺失时进程内异步下载
-   *  （不 spawn 子进程，CLI node 与 DSH Desktop 均适用），下载完成后自动拉起。 */
-  const startHelper = (): void => {
-    if (helper || electronEnsure || disposed) return;
-    if (!hasDesktopPet && !desktopModeEverActive) return; // 无桌面宠物且桌面模式从未启用过：不启动
-    // 无图形显示环境（Linux 服务器 / 容器）：直接放弃，不探测、不下载、不拉起。
-    // 否则 Electron 会「拉起即崩」，被守护循环反复重启并刷满 core dump。
-    if (!hasGraphicalDisplay()) {
-      if (!displayWarned) {
-        displayWarned = true;
-        ctx.logger?.warn?.(
-          '[dsh-pet] 未检测到图形显示环境（DISPLAY/WAYLAND_DISPLAY 均为空），已跳过桌面宠物。' +
-            '浏览器内宠物不受影响；如需在服务器上启用桌面模式，请配置 Xvfb 后设置 DSH_PET_DESKTOP_FORCE=1。',
-        );
-      }
-      return;
-    }
-    const found = resolveElectronPath();
-    if (found) {
-      launchHelper(found);
-      return;
-    }
-    console.warn(`[dsh-pet] Electron not found, downloading to ${defaultElectronExe()} ...`);
-    electronEnsure = ensureElectronDownload()
-      .then((path) => {
-        if (path) {
-          launchHelper(path);
-        } else {
-          console.warn(
-            '[dsh-pet] Electron download failed; desktop pet unavailable. Set DSH_PET_ELECTRON_PATH and restart, or retry later.',
-          );
-        }
-      })
-      .finally(() => {
-        electronEnsure = undefined;
-      });
-  };
-
-  /** 停止桌面 Helper（保留配置，可再次拉起）。宿主退出/插件卸载路径：不等它退干净（见 stopAndWait）。 */
-  const stopHelper = (reason = 'settings-change'): void => {
-    if (startRetryTimer) {
-      clearTimeout(startRetryTimer);
-      startRetryTimer = undefined;
-    }
-    helper?.stop(reason);
-    helper = undefined;
-  };
-
-  /** 停止并**等旧 helper 真正退出**：配置变更触发的"停旧起新"专用（issue #64）。 */
-  const stopHelperAndWait = async (reason: string): Promise<void> => {
-    if (startRetryTimer) {
-      clearTimeout(startRetryTimer);
-      startRetryTimer = undefined;
-    }
-    const old = helper;
-    helper = undefined;
-    await old?.stopAndWait(reason);
-  };
-
   /**
-   * 宠物配置（display / size 等）变更后：重解析桌面宠物，**等旧 helper 退出**再拉起新的。
-   *
-   * 为什么要等（issue #64）：Electron 收到 SIGTERM 后关窗是异步的（几百 ms 起），"发完 kill 就 spawn
-   * 新进程"会让旧窗口（旧大小）与新窗口（新大小）短暂共存——用户看到的就是"改完大小冒出来第二只宠物"。
-   * 为什么要串行：连续保存会触发多次重启，两次重启交错同样会同时拉起两个 helper，所以用队列串起来。
-   * 队列自身绝不留下 rejected 状态，否则后续保存再也不会重启 helper。
+   * 桌面 Helper 的起停（第 49 步搬去 ./desktop/launch）：壳本身、端口就绪重试、Electron 首次下载、
+   * 卸载标记都在模块里；这里只把「宠物几只 / 端口 / 环境变量 / 怎么造壳」交出去。
    */
-  let desktopSyncQueue: Promise<void> = Promise.resolve();
-  const syncDesktop = (): Promise<void> => {
-    desktopSyncQueue = desktopSyncQueue
-      .then(async () => {
-        refreshDesktop();
-        await stopHelperAndWait('desktop-config-change');
-        startHelper();
-      })
-      .catch((e: unknown) => {
-        ctx.logger?.warn?.(`[dsh-pet] 重启桌面 Helper 失败：${e instanceof Error ? e.message : String(e)}`);
-      });
-    return desktopSyncQueue;
-  };
+  const helperLauncher = createHelperLauncher({
+    hasAnyPet: () => hasAnyPet,
+    port: () => (typeof ctx.webServer?.port === 'number' ? ctx.webServer.port : 0),
+    siteUrl: (origin) => ctx.connection.authenticatedUrl(origin),
+    configUrl: (origin) => `${origin}${ROUTE_PREFIX}/config`,
+    openTarget: () => (isDesktopHost() ? 'desktop' : 'site'),
+    pets: () => desktopPetList(),
+    trayEnv: () => {
+      // 独立版才有的托盘两项（「设置」/「退出」）。地址带令牌，**只经环境变量进壳内存**：
+      // 不落盘、不进日志、不走 HTTP（与 DSH_PET_SITE_URL 同一条纪律）。
+      // 插件模式下这两个 key 根本不存在，壳里对应的菜单项也就不出现。
+      if (!ctx.standalonePetTray) return {};
+      const tray = ctx.standalonePetTray as {
+        settingsUrl: () => string;
+        token?: () => string;
+      };
+      return {
+        // 设置合成一页后，托盘只认这一个地址（壳里也只留一个「设置…」）。
+        // AI_SETTINGS 仍传但指向同一页：老版本壳读它也不会打开一份"第二份配置"。
+        DSH_PET_TRAY_SETTINGS: String(tray.settingsUrl()),
+        DSH_PET_TRAY_AI_SETTINGS: String(tray.settingsUrl()),
+        // 热键从哪读：ear.js 原来写死读插件目录的 companion.json，独立版没有那个文件
+        // （等于永远用默认 Alt+T/Alt+G，设置页改了也没处生效）。改指向我们自己的
+        // hotkeys.json，由宿主在起壳前按配置写好；ear 每 5 秒重读一次，改了不用重启。
+        DSH_PET_EAR_CONFIG: join(userRoot, 'hotkeys.json'),
+        // 令牌：壳里所有写操作的 POST（点菜单/换显示位/退出）都要带 x-dsh-pet-token，
+        // 否则被门禁挡成 403——热键「按了没反应」就是这个（键收到了，POST 被吞）。
+        // 只进内存：不落盘、不进日志、不回显到任何页面。
+        ...(typeof tray.token === 'function' ? { DSH_PET_API_TOKEN: String(tray.token()) } : {}),
+      };
+    },
+    // 壳的管道请求 = HTTP 路由同一份 handlePetRoute（业务逻辑唯一，两端天然一致）
+    bridge: async (req) => {
+      const result = await handlePetRoute(req.url, req.method, req.body);
+      if (result.kind === 'file') {
+        // file 分支恒 200（404/400 已由 text 分支表达）
+        return { id: req.id, status: 200, contentType: result.contentType, file: result.file };
+      }
+      if (result.kind === 'text') {
+        return { id: req.id, status: result.status, contentType: 'text/plain; charset=utf-8', body: result.body };
+      }
+      if (result.kind === 'none') {
+        // 无需应答：管道侧不传 abort signal，正常到不了这里；保底给个空 204
+        return { id: req.id, status: 204, contentType: 'text/plain; charset=utf-8', body: '' };
+      }
+      return {
+        id: req.id,
+        status: result.status,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify(result.obj),
+      };
+    },
+    spawn: (spawned, logger) =>
+      new HelperProcess(
+        { electronPath: spawned.electronPath, env: spawned.env, bridgeHandler: spawned.bridgeHandler },
+        logger as never,
+      ),
+    logger: ctx.logger ?? console,
+    hasDisplay: () => hasGraphicalDisplay(),
+    resolveElectron: () => resolveElectronPath(),
+    ensureElectron: () => ensureElectronDownload(),
+    defaultElectronExe: () => defaultElectronExe(),
+    refreshDesktop: () => refreshDesktop(),
+  });
+  const startHelper = helperLauncher.start;
+  const stopHelper = helperLauncher.stop;
+  const syncDesktop = helperLauncher.sync;
 
   /** 扩展名 → 素材子目录名（webm → webm/，mov → mov/；其余落在动画目录平级放行） */
   const animSubdirFor = (ext: string): string => (ext === '.mov' ? 'mov' : 'webm');
@@ -5578,168 +3821,258 @@ export function apply(ctx: any): void {
    *  消费方各自落盘——业务逻辑只有一份,两端天然一致(硬契约:浏览器/桌面行为严格对齐)。
    *  signal（可选）：调用方断开时**中止挂起等待**（只有 /playback 的 wait 分支会用到）。
    *  管道侧不传——桌面渲染端不查 /playback；HTTP 侧由注册处按 res 的 close 触发。 */
-  const handlePetRoute = async (
-    rawUrl: string,
-    method: string,
-    body?: string,
-    signal?: AbortSignal,
-  ): Promise<RouteResult> => {
-    const url = new URL(rawUrl, 'http://localhost');
-    // 【汐儿 · 11-17 第 5 批】对外门面 `/v1/*`：第一版只做别名，内部路由一条不动。
-    // `/v1` 不在免令牌名单里，所以外部调用天然要带 x-dsh-pet-token。
-    const rawPath = url.pathname;
-    const viaV1 = rawPath.startsWith('/v1/');
-    // 只 decode 一次（双重编码不许被二次解码，见 thumb 路由的不变式）
-    const mappedPath = viaV1 ? `${ROUTE_PREFIX}/${rawPath.slice('/v1/'.length)}` : rawPath;
-    const rest = decodeURIComponent(mappedPath.slice(ROUTE_PREFIX.length + 1));
-    if (viaV1) {
-      const v1 = await handleV1Rest(rest, method, body);
-      if (v1 !== undefined) return v1;
-      noteSense(`v1 alias rest=${rest} method=${method}`);
-    }
+  /** 动作 / 实况路由的接线：把宿主闭包里的门禁与状态交给 ./routes/motion（模块不认宿主内部结构） */
+  const motionRoutes: MotionRouteDeps = {
+    cfg: () => readAllConfig(configPaths),
+    surfaceBlocked: (cfg, petId, params) => surfaceBlocked(cfg, petId, params),
+    lockBlocked: (petId, params) => lockBlocked(petId, params),
+    requirePet: (params, cfg) => requirePet(params, cfg),
+    writePet: (petId, key, data) => state.writePet(petId, key, data),
+    createPlayback: (petId, name) => playback.create(petId, name),
+    poseGet: (petId) => pose.get(petId),
+    poseSet: (petId, snapshot) => pose.set(petId, snapshot),
+  };
 
-    // /windows：列出能选的窗口（设置页「窗口」模式的下拉用，哥哥 11-16 m21257）
-    if (rest === 'windows') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const list = await listWindows(4_000);
-      const picked = list
-        .filter((entry) => entry.rect.w >= 240 && entry.rect.h >= 180 && entry.title.trim() !== '')
-        .slice(0, 60)
-        .map((entry) => ({
-          hwnd: entry.hwnd,
-          title: entry.title.slice(0, 120),
-          exe: entry.exe,
-          rect: entry.rect,
-        }));
-      return { kind: 'json', status: 200, obj: { ok: true, windows: picked }, headers: { 'cache-control': 'no-cache, no-store' } };
-    }
+  /** 投喂 / 气泡 / 占用锁的接线：实现搬去 ./routes/say，宿主只交出「怎么读配置、怎么找宠物、写哪」 */
+  const sayRoutes: SayRouteDeps = {
+    cfg: () => readAllConfig(configPaths),
+    surfaceBlocked: (cfg, petId, params) => surfaceBlocked(cfg, petId, params),
+    requirePet: (params, cfg, opts) => requirePet(params, cfg, opts),
+    decideBubbleClear: (args) => decideBubbleClear(args),
+    clearSayBubble: (petId, source) => clearSayBubble(petId, source),
+    say: (input, params) => core.say(input as unknown as Parameters<typeof core.say>[0], params),
+    earPhase: () => earPhaseNow(),
+    speakBusy: () => speakBusy(),
+    lockBlocked: (petId, params) => lockBlocked(petId, params),
+    lock,
+  };
 
-    // 成品配置：/dsh-pet-7340/config（GET 读取合并成品 / PUT 保存用户层 / POST 同步内置默认）
-    // /watch-stats：最近 N 张图的分数 / 识图耗时 / 有没有说话（设置页的反馈面板用，哥哥 11-10 m18312）
-    if (rest === 'watch-stats') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const now = new Date();
-      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const file = join(layout.watchNotes, `${day}.jsonl`);
-      try {
-        // 只读尾部 20 行：陪伴开一整天，当天的 jsonl 可以很长，没必要整份进内存。
-        const lines = await readTailLines(file, 20);
-        const rows = lines.map((line) => {
-          try {
-            return JSON.parse(line) as Record<string, unknown>;
-          } catch {
-            return null;
-          }
-        }).filter((row): row is Record<string, unknown> => row !== null);
-        // 【汐儿 · 11-16 m21257】日志是「旧在前」追加写的，页面要「新的在上」→ 反过来
-        rows.reverse();
+  /** 说话三条的接线：实现搬去 ./routes/voice，宿主只交出「怎么合、怎么播、怎么记」 */
+  const voiceRoutes: VoiceRouteDeps = {
+    interrupt: (reason) => centerInterrupt(reason),
+    cfg: () => readAllConfig(configPaths),
+    findPet: (cfg, petId) => findPetInstance(cfg, petId),
+    requirePet: (params, cfg, opts) => requirePet(params, cfg, opts),
+    touchUser: () => touchUser(),
+    noteCommand: (source, text) => noteCommand(source, text),
+    sayLoudLog: (line) => logSayLoud(line),
+    services: (petId) => servicesProvider(petId),
+    clip: (raw, maxChars) => clipForVoice(raw, maxChars),
+    audioMs: (audio) => audioDurationMs(audio),
+    voiceTailMs: () => VOICE_TAIL_MS,
+    playClip: (req) => centerPlayClip(req),
+    // 5.4：桥念出去的话也进当天回声（level 4 = 手动/桥），否则接入 DSH 期间她的话全漏
+    rememberSaid: (petId, text) => {
+      void memoryStore
+        // 不写 kind：memory 读的时候按 source 推（pet → said）；「写会话卷」那处的 kind 字面量
+        // 被 pipeline-contract 钉着只能有一处，两件事别混成一个关键字。
+        .remember({ role: 'pet', text, source: 'chat', level: 4, at: Date.now() })
+        .catch(() => {
+          /* 记账失败不影响出声 */
+        });
+    },
+    epoch: () => epoch,
+    pickMeme: (petId) => pickMemeImage(petId),
+    memeTailDelayMs: () => MEME_TAIL_DELAY_MS,
+    serviceErrorCode: (error) => (error instanceof ServiceError ? error.code : 'failed'),
+    whisper: (petId) => publishWhisper(petId),
+  };
+
+  /** 宠物本体三条的接线：实现搬去 ./routes/pet */
+  const petRoutes: PetRouteDeps = {
+    touchUser: () => touchUser(),
+    speakOnce: () => speakOnce(),
+    trayQuit: () => (ctx.standalonePetTray as { quit?: () => void } | undefined)?.quit,
+    readMerged: () => readAllConfig(configPaths),
+    findLayer: (merged, petId) => {
+      const hit = findPetInstance(merged, petId);
+      if (!hit) return { ok: false, reason: 'unknown-pet', message: `没有这只桌宠：${petId}` };
+      if (hit.entry === 'main') {
         return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: true, day, file, entries: rows },
-          headers: { 'cache-control': 'no-cache, no-store' },
+          ok: true,
+          hit: { entry: hit.entry, conf: hit.conf as Record<string, unknown> },
+          layer: { path: userConfigPath, dir: userRoot, existing: readUserConfig(configPaths) },
         };
-      } catch {
-        return { kind: 'json', status: 200, obj: { ok: true, day, entries: [] }, headers: { 'cache-control': 'no-cache, no-store' } };
       }
-    }
-    if (rest === 'config') {
-      if (method === 'GET') {
-        // 唯一配置入口：readAllConfig 返回绝对正确的完成品聚合（{ main:{...}, test1:{...} }），
-        // 浏览器/桌面/设置页直接消费，无需任何校验/兜底
-        try {
-          // 动态配置必须杀缓存（与 /state 同口径）：消费端会「发现配置版本变化 → 重拉 /config」，
-          // 这一次 GET 若命中缓存就会拿回旧配置，那套机制直接失效。
-          return {
-            kind: 'json',
-            status: 200,
-            obj: readAllConfig(configPaths),
-            headers: { 'cache-control': 'no-cache, no-store' },
-          };
-        } catch (e) {
-          return { kind: 'json', status: 500, obj: { error: e instanceof Error ? e.message : String(e) } };
-        }
-      }
-      if (method === 'PUT') {
-        try {
-          const parsed = JSON.parse(body ?? '');
-          // 透传保留：读当前磁盘上的用户文件原对象，把非白名单顶层字段（physics/whisperPrompt/
-          // chatMemoryRounds/...）带回给 saveUserConfig——设置页保存不再抹掉用户手改的精调配置。
-          // **必须走 JSONC 容忍解析器**（readUserConfig）：用户层可能是「同步」写入的带 // 注释
-          // 的 config.jsonc 原文，用严格 JSON.parse 会在这里抛错并被吞掉 → existing 变 undefined
-          // → 白名单重建 → 用户的高级字段全丢（老 bug 的复发路径，已由守卫测试钉住）。
-          const existing = readUserConfig(configPaths);
-          const clean = saveUserConfig(parsed, existing);
-          if (!clean) {
-            return {
-              kind: 'json',
-              status: 400,
-              obj: {
-                error:
-                  'invalid pet config: expected { pets:[{name?,id,size,balanceEnabled,display,position:{corner,marginX,marginY}}] }（display 为 web/desktop/both/none 之一；可选顶层 notificationsEnabled / whisperImageEnabled / chatImageEnabled 布尔；可选宠物布尔 whisperEnabled / workStatusEnabled / fixedEnabled）',
-              },
-            };
-          }
-          // 损坏预检：用户层存在但连 JSONC 都解析不了（真损坏）→ **先不写盘**。
-          // 保存是白名单重建，existing 读不出来就等于把文件里剩下的内容整份丢掉，而且静默——
-          // 所以回 409 让设置页弹窗（取消 = 不动文件；确认 = 带 ?force=1 强行重建）。
-          if (url.searchParams.get('force') !== '1' && userConfigUnparsable(configPaths)) {
-            return {
-              kind: 'json',
-              status: 409,
-              obj: { error: 'user config is unparsable', needConfirm: true, userFile: userConfigPath },
-            };
-          }
-          await mkdir(userRoot, { recursive: true });
-          await writeFile(userConfigPath, JSON.stringify(clean, null, 2), 'utf8');
-          void syncDesktop(); // display/size 等可能变化：重解析桌面宠物并重启 Helper（异步，不阻塞保存响应）
-          // 响应体 = 保存后的**成品聚合**（与 GET /config 同一份，字段已填满）：
-          // 设置页把它直接交给容器的 flattenConfigPets 拍平渲染——客户端的条目级字段
-          // （动画池/权重/物理参数/工作状态文案）只有这一处填充，不再有第二份补吹实现。
-          return { kind: 'json', status: 200, obj: readAllConfig(configPaths) };
-        } catch {
-          return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-        }
-      }
-      if (method === 'POST') {
-        // 同步：把内置默认配置（assets/config.jsonc 原文，含注释）整份写入用户配置——
-        // 既是「恢复默认」（合并结果 = 内置默认），又给用户留下一份可直接编辑的完整配置，
-        // 不必再自己从包内复制一份（见 config.ts 的 syncUserConfigFromDefault）。
-        try {
-          syncUserConfigFromDefault(configPaths);
-        } catch (e) {
-          // 默认文件缺失 / 用户目录不可写：显式 500，绝不静默留下半个配置文件
-          return { kind: 'json', status: 500, obj: { error: e instanceof Error ? e.message : String(e) } };
-        }
-        void syncDesktop(); // 配置变了：重解析桌面宠物并重启 Helper（异步，不阻塞响应）
-        return { kind: 'json', status: 200, obj: readAllConfig(configPaths) };
-      }
-      return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-    }
+      const file = readPetConfigEntry(configPaths, hit.entry);
+      if (!file) return { ok: false, reason: 'generate-error', message: `宠物条目配置文件找不到：${hit.entry}` };
+      return {
+        ok: true,
+        hit: { entry: hit.entry, conf: hit.conf as Record<string, unknown> },
+        layer: { path: file.path, dir: petConfigDir, existing: file.raw },
+      };
+    },
+    saveLayer: (input, existing) => saveUserConfig(input, existing),
+    writeLayer: async (layer, clean) => {
+      await mkdir(layer.dir, { recursive: true });
+      await writeFile(layer.path, JSON.stringify(clean, null, 2), 'utf8');
+    },
+    configChanged: () => state.writeSection('config', {}),
+    releaseLock: (petId) => lock.release({ petId, force: true }),
+    syncDesktop: () => void syncDesktop(),
+  };
 
-    // 【本鱼改造 · 模型网关】设置页的三张卡：状态（读）与「测一下」（试）。
-    // 为什么不塞进 /config：/config 是"整份配置"，这里是"能不能用 + 试一下"，
-    // 后者要真发一次请求，绝不能混进一个会被高频轮询的 GET 里。
-    if (rest === 'model') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const petId = String(url.searchParams.get('pet') ?? 'main');
+  /** 窗口与反馈两条读端点的接线：实现搬去 ./routes/window */
+  const windowRoutes: WindowRouteDeps = {
+    listWindows: (ms) => listWindows(ms) as Promise<WindowEntry[]>,
+    watchNotesDir: () => layout.watchNotes,
+    readTailLines: (file, count) => readTailLines(file, count),
+  };
+
+  /** 自检的接线：实现搬去 ./routes/self-check */
+  const selfCheckRoutes: SelfCheckRouteDeps = {
+    chatModelReady: () => chatModelReady(),
+    standaloneAiReady: () => ctx.standaloneAi?.isReady?.() === true,
+    lookVisionWithChat: () => lookVisionWithChat(),
+    lookModelSeesImages: () => lookModelSeesImages(),
+    eyesAvailable: () => servicesProvider('main').eyes.available(),
+    voiceAvailable: () => servicesProvider('main').voice.available(),
+    earPhase: () => ({ phase: earPhaseNow(), at: earPhaseAt }),
+    refreshBridge: () => refreshDshBridge(),
+    bridgeUrl: () => dshBridgeUrl,
+    todayRounds: async () => (await memoryStore.today(200)).length,
+    bubble: (text, ms) => statusBubble(text, ms),
+    trace,
+  };
+
+  /** 现场两条（/lyric、/ear）的接线：实现搬去 ./routes/live */
+  const liveRoutes: LiveRouteDeps = {
+    lyric: (input, params) => core.lyric(input, params),
+    setEarPhase: (phase) => setEarPhase(phase),
+    earPhaseNow: () => earPhaseNow(),
+    noteCommand: (source, text) => noteCommand(source, text),
+    pushHint: (kind, text, level, ms) => pushHint(kind, text, level, ms),
+  };
+
+  /** 第三方右键菜单三条的接线：实现搬去 ./routes/menu */
+  const menuRoutes: MenuRouteDeps = {
+    clear: (owner) => menuRegistry.clear(owner),
+    register: (payload) => menuRegistry.register(payload),
+    poll: (owner, waitMs) => menuRegistry.poll(owner, waitMs),
+    click: (payload) => menuRegistry.click(payload),
+    writeMenu: () => state.writeSection('menu', { items: menuRegistry.snapshot() }),
+  };
+
+  /** 轮询与外部状态三条的接线：实现搬去 ./routes/status */
+  const statusRoutes: StatusRouteDeps = {
+    stateRead: () => state.read(),
+    stateWait: (args) => state.wait(args),
+    clearWork: () => workStatus.clear(EXTERNAL_WORK_SESSION),
+    publishWork: () => publishWorkStatus(),
+    nextWorkSeq: () => (externalWorkSeq += 1),
+    setWorkState: (wanted, seq) => workStatus.setState(EXTERNAL_WORK_SESSION, wanted as HostWorkStatusState, seq),
+    setWorkTask: (task) => workStatus.setTask(EXTERNAL_WORK_SESSION, task),
+    workState: () => workStatus.stateOf(EXTERNAL_WORK_SESSION),
+    workTask: () => workStatus.taskOf(EXTERNAL_WORK_SESSION),
+    refreshBalance: (manual) => refreshBalance(manual),
+  };
+
+  /** 跟宠物互动一次三条的接线：实现搬去 ./routes/chat */
+  const chatRoutes: ChatRouteDeps = {
+    requirePet: (params, cfg, opts) => requirePet(params, cfg, opts),
+    cfg: () => readAllConfig(configPaths),
+    memoryRounds: (conf) => memoryRounds(conf),
+    recentMessages: (source, rounds) => recentMessages(source, rounds),
+    chat: (petId, text) => chatWithPet(petId, text),
+    lookNow: () => lookOnce(),
+    companionTick: async () => {
+      // 本来没开着就临时开一拍，tick 完收回（菜单「看一眼 · 立刻」走这条）
+      const alreadyRunning = companionRunner.handle() !== null;
+      if (!alreadyRunning) {
+        const started = startCompanion();
+        if (!started.ok) return { ok: false, reason: 'companion-not-ready', message: started.message };
+      }
+      let tick = 'none';
+      try {
+        const handle = companionRunner.handle();
+        if (handle !== null) tick = await handle.tickOnce();
+      } finally {
+        if (!alreadyRunning) stopCompanion();
+      }
+      return { ok: true, tick, temporary: !alreadyRunning };
+    },
+  };
+
+  /** /look 的接线：实现搬去 ./routes/eyes，与 /services/eyes 共用 servicesProvider */
+  const lookRoutes: LookRouteDeps = {
+    hasPet: (petId) => findPetInstance(readAllConfig(configPaths), petId) !== undefined,
+    services: (petId) => servicesProvider(petId),
+    noteCommand: (source, text) => noteCommand(source, text),
+    statusBubble: (text, ms) => statusBubble(text, ms),
+    exists: (file) => existsSync(file),
+    detailPrompt: LOOK_DETAIL_PROMPT,
+    errorCode: (error) => (error instanceof ServiceError ? error.code : 'failed'),
+  };
+
+  /** /summarize 的接线：实现搬去 ./summarize，宿主只交出「用哪份模型、怎么叫一次」 */
+  const summarizeRoutes: SummarizeDeps = {
+    hasPet: (petId) => findPetInstance(readAllConfig(configPaths), petId) !== undefined,
+    summarizeConfig: (petId) => {
       const found = findPetInstance(readAllConfig(configPaths), petId);
+      return found === undefined ? undefined : fillRemoteBackends(parseModelConfig(found.conf.model), standaloneConn());
+    },
+    gateway: (config) =>
+      createModelGateway({ readConfig: () => config as ReturnType<typeof parseModelConfig>, session: null, extraHeaders: backendHeaders }),
+    generate: (gateway, system, source) =>
+      generateChatViaGateway(
+        gateway as Parameters<typeof generateChatViaGateway>[0],
+        system,
+        [],
+        source,
+        [],
+        // 【汐儿 · 11-26】12 秒实测正好卡在线上（连续几条 prepare=12023ms），一超时就被掐成
+        // 「首句+末句」兜底 —— 哥哥听到的就是「只念第一段」。放到 22 秒，只影响摘要这一条路。
+        22_000,
+      ),
+    log: (message) => noteLog('mind.log', 'summarize', message),
+  };
+
+  /** 对外服务五条：实现搬去 ./routes/services，宿主只交出「怎么造、怎么落盘」 */
+  const servicesRoutes: ServicesRouteDeps = {
+    petConf: (petId) => {
+      try {
+        const found = findPetInstance(readAllConfig(configPaths), petId);
+        return found ? (found.conf as Record<string, unknown>) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    hasPet: (petId) => findPetInstance(readAllConfig(configPaths), petId) !== undefined,
+    watchRunning: () => watchRunning(),
+    services: (petId) => servicesProvider(petId),
+    writeBubble: (petId, input) => writeSayBubble(petId, 'chat', input),
+    voiceDir: () => join(userRoot, 'voice'),
+    mkdirp: (dir) => mkdirSync(dir, { recursive: true }),
+    writeFile: (file, data) => writeFileSync(file, data),
+    errorCode: (error) => (error instanceof ServiceError ? error.code : 'failed'),
+  };
+
+  /** 配置与模型六条：实现搬去 ./routes/config，宿主只交出「怎么读、怎么存、怎么探」 */
+  const configRoutes: ConfigRouteDeps = {
+    cfg: () => readAllConfig(configPaths),
+    readUser: () => readUserConfig(configPaths),
+    saveUser: (parsed, existing) =>
+      saveUserConfig(parsed as Record<string, unknown> | undefined, existing as Record<string, unknown> | undefined),
+    unparsable: () => userConfigUnparsable(configPaths),
+    userFile: () => userConfigPath,
+    userRoot: () => userRoot,
+    packageRoot: () => PACKAGE_ROOT,
+    writeUser: async (text) => {
+      await mkdir(userRoot, { recursive: true });
+      await writeFile(userConfigPath, text, 'utf8');
+    },
+    syncDefault: () => syncUserConfigFromDefault(configPaths),
+    syncDesktop: () => void syncDesktop(),
+    writeHotkeys: () => writeHotkeysFile(),
+    modelStatus: (petId) => {
+      const found = findPetInstance(readAllConfig(configPaths), petId);
+      if (!found) return { ok: false as const, res: { kind: 'json' as const, status: 404, obj: { error: `unknown pet: ${petId}` } } };
       // 状态卡要报"实际能不能用"：补全后的配置才算数（11-20）
       const config = fillCloudBackend(parseModelConfig(found?.conf.model));
-      const gateway = createModelGateway({ readConfig: () => config, session: sessionChat , extraHeaders: backendHeaders });
-      return {
-        kind: 'json',
-        status: 200,
-        obj: { pet: petId, config: toConfigSection(config), status: gateway.status() },
-        headers: { 'cache-control': 'no-cache, no-store' },
-      };
-    }
-
-    // ===================== 双模式连接：DSH 后开也能接上独立桌宠 =====================
-    // 哥哥 m00722 第 3 条：桌宠独立跑着，再开 DSH，用「检测连接」把会话接上。
-    // 这里只**读文件 + 探一次**，绝不因此起/杀进程（谁拥有壳谁跑 core，见接口设计 §4）。
-    if (rest === 'connection') {
-      if (rest === 'connection' && method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      const gateway = createModelGateway({ readConfig: () => config, session: sessionChat, extraHeaders: backendHeaders });
+      return { ok: true as const, obj: { pet: petId, config: toConfigSection(config), status: gateway.status() } };
+    },
+    connection: async () => {
       const file = join(userRoot, 'standalone-runtime.json');
       let info: ReturnType<typeof parseStandaloneRuntime> = null;
       try {
@@ -5749,1603 +4082,135 @@ export function apply(ctx: any): void {
         info = null;
       }
       const probe = info ? await probeStandalone(info) : { ok: false, message: '桌宠没在独立运行（没找到运行时文件）' };
+      // 不外泄 token：设置页只需要知道"在不在、端口多少、通不通"
       return {
-        kind: 'json',
-        status: 200,
-        // 不外泄 token：设置页只需要知道"在不在、端口多少、通不通"
-        obj: {
-          ok: probe.ok,
-          message: probe.message,
-          found: info !== null,
-          ...(info ? { port: info.port, pid: info.pid, settingsUrl: info.settingsUrl } : {}),
-        },
-        headers: { 'cache-control': 'no-cache, no-store' },
+        ok: probe.ok,
+        message: probe.message,
+        found: info !== null,
+        ...(info ? { port: info.port, pid: info.pid, settingsUrl: info.settingsUrl } : {}),
       };
-    }
-
-    // ===================== 对外服务：气泡 / 嘴 / 眼 =====================
-    // 哥哥 m00766 定的三条：DSH（或别家程序）要能「让桌宠冒一句话」「让她念出声」「借她的眼睛看图」。
-    // 同一份实现住在 core/create-pet-services：进程内走 ctx.get('petApi7340').services，
-    // 跨进程走这里 —— 两条入口一份语义，连失败原因都是同一句中文（不各写一套）。
-    // 【汐儿 · 11-20 0.6 第 1 步】听.py 问：「这一句要不要走常驻的耳朵？」
-    // 常驻 = 用户自己开的（ear.resident）或者陪伴正开着（跟陪伴同开同关，哥哥 m31061）。
-    if (rest === 'services/asr') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const petId = String(url.searchParams.get('pet') ?? 'main');
-      // 读不到配置（源码形态 / 安装损坏）就当「没开」，别把听.py 卡在 500 上：
-      // 这条路由是内部小问询，退化成老路（每句重起）也不会出错。
-      let manual = false;
-      try {
-        const found = findPetInstance(readAllConfig(configPaths), petId);
-        const earConf = found ? ((found.conf as Record<string, unknown>).ear as Record<string, unknown> | undefined) : undefined;
-        manual = earConf?.resident === true;
-      } catch {
-        manual = false;
-      }
-      const watch = watchRunning();
-      return {
-        kind: 'json',
-        status: 200,
-        obj: { ok: true, resident: manual || watch, manual, watch },
-        headers: { 'cache-control': 'no-cache, no-store' },
-      };
-    }
-
-    if (rest === 'services/snapshot' || rest === 'services/bubble' || rest === 'services/voice' || rest === 'services/eyes') {
-      const petId = String(url.searchParams.get('pet') ?? 'main');
-      const found = findPetInstance(readAllConfig(configPaths), petId);
-      if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
-      const conf = found.conf as Record<string, unknown>;
-      // 每次请求按当前配置造网关：设置页改完立刻生效，不用重启
-      // 11-20：留空跟随 AI 设置 → 这里也要补，否则「试一下」说没配好、主聊天却好好的
-      const modelConfig = fillCloudBackend(parseModelConfig(conf.model));
-      const services = createPetServices({
-        core,
-        gateway: createModelGateway({ readConfig: () => modelConfig, session: sessionChat , extraHeaders: backendHeaders }),
-        ttsKind: () => (modelConfig.tts.backend.kind === 'local' ? 'local' : 'remote'),
-      });
-
-      if (rest === 'services/snapshot') {
-        if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: true, state: services.snapshot() },
-          headers: { 'cache-control': 'no-cache, no-store' },
-        };
-      }
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(body ?? '') as Record<string, unknown>;
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const failed = (error: unknown): RouteResult => {
-        const code = error instanceof ServiceError ? error.code : 'failed';
-        const message = error instanceof Error ? error.message : String(error);
-        const status = code === 'bad-request' ? 400 : code === 'busy' ? 409 : code === 'not-configured' ? 400 : 500;
-        return { kind: 'json', status, obj: { ok: false, reason: code, error: message } };
-      };
-
-      if (rest === 'services/bubble') {
-        try {
-          // 【11-18 待办第 10 条】原来直调 services.bubble.say，绕开了「主气泡只有嘴能写」，
-          // 在听的时候也能抢。现在统一走 writeSayBubble（受「在听」闸），叶子还是同一片。
-          const said = typeof parsed.text === 'string' ? parsed.text : '';
-          writeSayBubble(petId, 'chat', {
-            text: said,
-            ...(typeof parsed.image === 'string' ? { image: parsed.image } : {}),
-            ...(parsed.duration === undefined ? {} : { duration: Number(parsed.duration) }),
-            ...(parsed.sticky === true ? { sticky: true } : {}),
-            ...(typeof parsed.anim === 'string' ? { anim: parsed.anim } : {}),
-          });
-          return { kind: 'json', status: 200, obj: { ok: true, id: `say-${Date.now()}` } };
-        } catch (error) {
-          return failed(error);
-        }
-      }
-
-      if (rest === 'services/voice') {
-        try {
-          const result = await services.voice.speak({
-            text: typeof parsed.text === 'string' ? parsed.text : '',
-            voice: typeof parsed.voice === 'string' ? parsed.voice : undefined,
-          });
-          // 路由只回文件路径（音频不过管道，与素材同一约定）；落在用户目录下的 voice 缓存里
-          const dir = join(userRoot, 'voice');
-          mkdirSync(dir, { recursive: true });
-          // 扩展名跟真实格式走：GPT-SoVITS 回 wav，写 .mp3 会让播放器按错格式解
-          const ext = result.mime === 'audio/wav' ? '.wav' : '.mp3';
-          const file = join(dir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
-          writeFileSync(file, result.audio);
-          return { kind: 'file', file, contentType: result.mime };
-        } catch (error) {
-          return failed(error);
-        }
-      }
-
-      // services/eyes
-      try {
-        const result = await services.eyes.look({
-          image: typeof parsed.image === 'string' ? parsed.image : new Uint8Array(),
-          prompt: typeof parsed.prompt === 'string' ? parsed.prompt : undefined,
-        });
-        return { kind: 'json', status: 200, obj: { ok: true, text: result.text, backend: result.backend } };
-      } catch (error) {
-        return failed(error);
-      }
-    }
-
-    // ===================== 桥插件专用口径（0.3.9 起，给 dsh-pet-bridge 用） =====================
-    // /look：借眼睛看一张**本地图片路径**（DSH 把会话里的图按附件仓库路径喂过来），
-    //        与 services/eyes 同一份实现，只是入参从"字节/路径"统一成本地路径 + 文件名提示。
-    if (rest === 'look') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsedLook: Record<string, unknown>;
-      try {
-        parsedLook = JSON.parse(body ?? '') as Record<string, unknown>;
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const petId = String(url.searchParams.get('pet') ?? 'main');
-      const found = findPetInstance(readAllConfig(configPaths), petId);
-      if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
-      // servicesProvider 里已经做了 fillCloudBackend（云端留空 → 沿用 AI 设置那一份）
-      const services = servicesProvider(petId);
-      // 【11-18】手动看一眼 = 4 级：先把正在跑的屏幕想掐掉，免得一会儿两句一起冒
-      noteCommand('hotkey', '看一眼');
-      const file = typeof parsedLook.file === 'string' ? parsedLook.file.trim() : '';
-      if (!file) return { kind: 'json', status: 400, obj: { ok: false, error: 'file 必填（本地图片的绝对路径）' } };
-      if (!existsSync(file)) return { kind: 'json', status: 404, obj: { ok: false, error: `图片不存在：${file}` } };
-      try {
-        // 哥哥 11-01：识图要几秒，先冒状态；失败要说是哪里坏了（别静默）。
-        // 【汐儿 · 11-15】看一眼不打断语音，这里不再 centerInterrupt。
-        await statusBubble('本鱼正在偷看这张图…', 30_000);
-        const result = await services.eyes.look({
-          image: file,
-          prompt:
-            typeof parsedLook.prompt === 'string'
-              ? parsedLook.prompt
-              : typeof parsedLook.name === 'string' && parsedLook.name
-                ? `这是一张图片（${parsedLook.name}）。${LOOK_DETAIL_PROMPT}`
-                : LOOK_DETAIL_PROMPT,
-        });
-        return { kind: 'json', status: 200, obj: { ok: true, text: result.text, backend: result.backend } };
-      } catch (error) {
-        const code = error instanceof ServiceError ? error.code : 'failed';
-        const message = error instanceof Error ? error.message : String(error);
-        await statusBubble(`识图失败：${message}（请检查识图接口）`, 18_000);
-        const status = code === 'bad-request' ? 400 : code === 'not-configured' ? 400 : 500;
-        return { kind: 'json', status, obj: { ok: false, reason: code, error: message } };
-      }
-    }
-
-    // /stop-loud：立刻闭嘴（哥哥 11-01 要「新输入打断语音」——听.py 开始录音、新的看一眼都会调它）
-    if (rest === 'stop-loud') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      centerInterrupt('manual');
-      return { kind: 'json', status: 200, obj: { ok: true } };
-    }
-
-    // /say-loud：念一句（念完就回；气泡由调用方自己用 /broadcast 写，避免两套节奏打架）
-    if (rest === 'say-loud') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsedSay: Record<string, unknown>;
-      try {
-        parsedSay = JSON.parse(body ?? '') as Record<string, unknown>;
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const text = typeof parsedSay.text === 'string' ? parsedSay.text.trim() : '';
-      if (!text) return { kind: 'json', status: 400, obj: { ok: false, error: 'text 必填' } };
-      // 只念「短句子」：超过 150 字就在句末标点处截断（哥哥 11-01："原版输出不要直接发给语音"）
-      // 150 是给「两句、每句 ≤60」的口播摘要留的余量，120 会正好把第二句尾巴切掉。
-      const clipped = clipForVoice(text, 150);
-      const petId = String(url.searchParams.get('pet') ?? 'main');
-      const found = findPetInstance(readAllConfig(configPaths), petId);
-      if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
-      touchUser();
-      // 【11-18】第 4 级：桥/听.py 让他「说一句」，屏幕想先让路
-      noteCommand('bridge', clipped.slice(0, 20));
-      // 【汐儿 · 11-16 晚 m24524】这里**不再**按「在听/在想」让路。
-      // 让路本意是挡「外面的声音」，可 听.py 的回话走的正是 /say-loud：
-      // 它 emit reply 与这条请求几乎同刻，ear.js 的 idle 消息常晚一拍 →
-      // 她的回话被自己刚设的状态挡掉，表现就是「说了但没声音」。
-      // 真正插嘴的第三方走 /broadcast，那条继续在「正在录音」时让路。
-      logSayLoud(`收到 ${text.length} 字 → 念 ${clipped.length} 字：${clipped.slice(0, 40)}`);
-      // servicesProvider 里已经做了 fillCloudBackend（云端留空 → 沿用 AI 设置那一份）
-      const services = servicesProvider(petId);
-      // 合成期间（系统语音/SoVITS 要一两秒）如果哥哥已经按了听键/看了图，这句就别再冒出来了。
-      const t0 = Date.now();
-      try {
-        const result = await services.voice.speak({
-          text: clipped,
-          voice: typeof parsedSay.voice === 'string' ? parsedSay.voice : undefined,
-        });
-        logSayLoud(`timing synth=${Date.now() - t0}ms chars=${clipped.length}`);
-        const duration = Math.max(3000, audioDurationMs(result.audio) + VOICE_TAIL_MS);
-        let bubbleShown = false;
-        const showBubble = (): void => {
-          if (bubbleShown) return;
-          bubbleShown = true;
-          logSayLoud(`timing first=${Date.now() - t0}ms`);
-          void services.bubble.say({ petId, text: clipped, duration, source: 'dsh' }).catch(() => {
-            /* 气泡失败不影响出声 */
-          });
-        };
-        // 【汐儿 · 11-15】走仲裁：urgent = 先掐掉正在念的那句，再念这条（同一时刻只有一张嘴）。
-        const outcome = await centerPlayClip({
-          audio: result.audio,
-          mime: result.mime,
-          text: clipped,
-          priority: 'urgent',
-          petId,
-          onStart: showBubble,
-        });
-        logSayLoud(`timing done=${Date.now() - t0}ms interrupted=${outcome.interrupted === true}`);
-        if (outcome.interrupted === true) return { kind: 'json', status: 200, obj: { ok: true, skipped: true } };
-        if (!bubbleShown) showBubble();
-        // 说完挑一张表情包收尾；一秒之内被打断就别再冒。
-        const myEpoch = epoch;
-        const meme = pickMemeImage(petId);
-        logSayLoud(`meme=${meme ?? 'NONE'}`);
-        if (meme) {
-          const memeName = meme.split(/[\\/]/).pop()?.replace(/\.[a-z0-9]+$/i, '') ?? '';
-          if (memeName !== '') {
-            setTimeout(() => {
-              if (myEpoch !== epoch) return;
-              writeSayNow(petId, { text: clipped, image: memeName, phase: 'image' });
-              logSayLoud(`meme bubble: ${memeName}`);
-            }, MEME_TAIL_DELAY_MS);
+    },
+    meta: () => ({
+      user: userConfigPath,
+      default: join(PACKAGE_ROOT, 'assets', 'config.jsonc'),
+      animations: thumbUserRoot,
+      memes: memesUserRoot,
+      // 全部落盘位置（本包用户数据 / Electron 运行时 / 桌面端缓存 / 下载缓存 / 插件本体）：
+      // 前两条直接传真实写入方的路径，不在这里重拼目录名
+      storage: storageEntries({
+        userDataRoot: userRoot,
+        electronDir: electronLandingDir(),
+        home: homedir(),
+        packageRoot: PACKAGE_ROOT,
+      }),
+      // profile 名（拼卸载命令 dsh plugin --profile <名> remove dsh-pet；反推不出时为空串）
+      profile: profileNameFrom(PACKAGE_ROOT) ?? '',
+    }),
+    models: async () => {
+      const llm = ctx.llm as
+        | {
+            listProviders?: () => Array<{ id?: unknown; name?: unknown }>;
+            listConfigurableProviders?: () => Array<{ provider?: unknown; displayName?: unknown }>;
+            listModels?: (provider: string) => Promise<Array<{ id?: unknown; name?: unknown }>>;
           }
-        }
-        return { kind: 'json', status: 200, obj: { ok: true, text: clipped } };
-      } catch (error) {
-        const code = error instanceof ServiceError ? error.code : 'failed';
-        const message = error instanceof Error ? error.message : String(error);
-        const status = code === 'bad-request' ? 400 : code === 'not-configured' ? 400 : 500;
-        return { kind: 'json', status, obj: { ok: false, reason: code, error: message } };
-      }
-    }
-
-    // /summarize：把一段话压成「最多两句、每句 ≤60 字」（桥插件在回合结束时调，
-    // 气泡和朗读都吃这一份；压不出来就让调用方自己截断，不在这里硬凑）
-    if (rest === 'summarize') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsedSum: Record<string, unknown>;
-      try {
-        parsedSum = JSON.parse(body ?? '') as Record<string, unknown>;
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const source = typeof parsedSum.text === 'string' ? parsedSum.text.trim() : '';
-      if (!source) return { kind: 'json', status: 400, obj: { ok: false, error: 'text 必填' } };
-      // 【本鱼 · 11-01】摘要调试：哥哥报「只总结前半段」，先把送进来的原文长度和首尾记下来，
-      // 好分清是上游把文本截了、还是模型自己只看了开头。
-      noteLog(
-        'mind.log',
-        'summarize',
-        `chars=${source.length} head=${source.slice(0, 120).replace(/\s+/g, ' ')} | tail=${source.slice(-120).replace(/\s+/g, ' ')}`,
+        | undefined;
+      const named = (id: unknown, name: unknown): { id: string; name: string } => {
+        const pid = String(id ?? '');
+        return { id: pid, name: String(name ?? '') || pid };
+      };
+      let providers = (typeof llm?.listProviders === 'function' ? llm.listProviders() : []).map((p) =>
+        named(p?.id, p?.name),
       );
-      const maxChars = Math.min(120, Math.max(20, Number(parsedSum.maxChars) || 60));
-      // 【汐儿 · 11-03】提速一：短文本不值得走一次模型往返（实测 0.6~2.8s），按句切一下就能用，
-      // 也更忠于原文（模型面对一两句常会改写语气）。阈值取 maxChars*2：这正是摘要的目标长度。
-      const directCut = splitSummary(source, maxChars);
-      if (source.length <= maxChars * 2 && directCut.length > 0) {
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: true, sentences: directCut, text: directCut.join(''), source: 'short' },
-        };
+      if (providers.length === 0 && typeof llm?.listConfigurableProviders === 'function') {
+        providers = llm.listConfigurableProviders().map((p) => named(p?.provider, p?.displayName));
       }
-      // 【汐儿 · 11-03】提速二：同一条回复会被重复摘（重连、重试、桥插件重放），10 分钟内直接复用。
-      const cacheKey = `${maxChars}:${createHash('sha1').update(source).digest('hex')}`;
-      const cached = summaryCacheRead(cacheKey);
-      if (cached !== undefined) {
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: true, sentences: cached, text: cached.join(''), source: 'cache' },
-        };
-      }
-      const petId = String(url.searchParams.get('pet') ?? 'main');
-      const found = findPetInstance(readAllConfig(configPaths), petId);
-      if (!found) return { kind: 'json', status: 404, obj: { error: `unknown pet: ${petId}` } };
-      // 对话后端可能选了「会话」——摘要不能走会话（那会把 DSH 又叫一遍、无递归尽头），
-      // 所以这里只认自己的远端/本地模型；云端地址与 key 照旧从 AI 设置补。
-      // 11-20：地址、模型名、密钥交给同一个补全口（原来只补前两个，模型名空着就报
-      // 「还没填模型名」）。chat 选了「会话」时它原样返回 —— 摘要不能走会话（会把 DSH 又叫一遍）。
-      const summarizeConfig = fillRemoteBackends(parseModelConfig(found.conf.model), standaloneConn());
-      // 【汐儿 · 11-03】哥哥说摘要「有点笨」：旧提示词还是书面语，模型会照抄
-      // 「2807ms」「/say-loud」「src/host/...」这类念不出来也听不懂的东西，
-      // 还常把最亮的数字丢掉（实测 381 字那条，「2807ms → 37ms」整段没被选上）。
-      // 改成「说给耳朵听」的口径：先通读、第一句给最要紧的结论、第二句给最有用的
-      // 对比数字或待办；明令禁掉路径/函数名/命令/网址/下划线/斜杠，数字念顺口。
-      const system = [
-        '你是「说给耳朵听」的转述器：把一段回复改成两句能直接念出来的家常话，不是说给人看的报告。',
-        `长度：最多两句；每句不超过 ${maxChars} 字；两句合起来 ${maxChars}–${maxChars * 2 - 20} 字，别只留个零头。`,
-        '先通读全文再动笔。多数回复的重头在中间或结尾（结论、前后对比的数字、风险、下一步），别照着开头抄。',
-        '第一句说「最要紧的那件事」（修好了什么 / 结论是什么 / 有什么变化）；第二句补一个最有用的细节：前后对比的数字、要哥哥拿主意的事、下一步。',
-        '口播忌讳：不要出现文件路径、函数名、命令、网址、下划线、斜杠、括号编号；变量名和布尔值换成中文说法。数字念得顺口（「从快三秒变成几十毫秒」比「2807ms 降成 37ms」好听）。',
-        '语气自然，像妹妹跟哥哥说事：不要开头问候（气泡自己带语气），不要「已完成相关操作」「一切正常」这种空话，也不要编原文没有的数字。',
-        '只输出这两句本身，不要引号、编号、解释。原文本来只有一两句就照原样说。',
-      ].join('');
-      try {
-        const gateway = createModelGateway({ readConfig: () => summarizeConfig, session: null , extraHeaders: backendHeaders });
-        const result = await generateChatViaGateway(gateway, system, [], source, [], 20_000);
-        if (!result.ok) {
-          return { kind: 'json', status: 200, obj: { ok: false, reason: result.reason, error: result.message ?? '摘要失败' } };
-        }
-        const sentences = splitSummary(result.text, maxChars);
-        if (sentences.length === 0) {
-          return { kind: 'json', status: 200, obj: { ok: false, reason: 'empty', error: '模型没吐出东西' } };
-        }
-        summaryCacheWrite(cacheKey, sentences);
-        return { kind: 'json', status: 200, obj: { ok: true, sentences, text: sentences.join(''), source: 'model' } };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { kind: 'json', status: 500, obj: { ok: false, reason: 'failed', error: message } };
-      }
-    }
-
-    // 热键「说一句」的直路：菜单项按哥哥要求删掉了（他说"看一眼就能顺带试说话"），
-    // 但 Alt+S/Alt+C 还留着——走菜单点不到项会回 delivered:false，所以给热键一条直路。
-    if (rest === 'say') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      touchUser();
-      const said2 = await speakOnce();
-      return { kind: 'json', status: said2.ok ? 200 : 500, obj: said2 };
-    }
-
-    // 托盘「退出」：独立版专用。桌面壳点这一项时经 bridge 打到这儿，真正把**整个桌宠**收掉
-    // （不是只关掉桌面小窗——那正是以前"点了退出鱼还在"的来源）。
-    // 插件模式（没有 ctx.standalonePetTray）如实回 unsupported：那边退出由 DSH 决定，不归我们管。
-    if (rest === 'quit') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const tray = ctx.standalonePetTray as { quit?: () => void } | undefined;
-      if (!tray?.quit) {
-        return { kind: 'json', status: 200, obj: { ok: false, reason: 'unsupported', message: '只有独立版支持从这里退出' } };
-      }
-      // 先回响应再退出：反过来的话连接会被掐断，壳那边只会看到"请求失败"，
-      // 明明退了却报错，哥哥会以为没退成功。
-      setTimeout(() => tray.quit?.(), 50).unref?.();
-      return { kind: 'json', status: 200, obj: { ok: true, stopping: true } };
-    }
-
-    // 单只宠物的显示位置（桌面端右键「关闭桌面显示」→ POST /pet-display）。
-    // 高频操作，故只收 id + display 两个参数，不要求调用方回传整段 pets（那是 PUT /config 的形态：
-    // 客户端做读-改-写既容易误伤同层其它宠物，也拿不准该写哪一层）。
-    // 层归属由服务端反查：id 在合并后被 mergePet 保证**全局唯一**（重复实例会被跳过、不进聚合），
-    // 所以 findPetInstance 的结果没有歧义；反过来让客户端传 entry 只会多出"参数与真实归属不符"的
-    // 新失败面（还平白把 entry 暴露成拼文件路径的输入）。
-    // 写入语义与 PUT /config 完全一致：saveUserConfig 白名单重建 + existing 透传——用户手改的
-    // whisperPrompt / memes 等非白名单字段不许被抹掉（见 ./config 里那段老 bug 的注释）。
-    if (rest === 'pet-display') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      // 失败一律 **HTTP 200 + `{ok:false, reason, message}`**（与其他动作端点同一口径）：
-      // 缺 id / display 非法 / 宠物不存在 / 写盘失败全是**业务错误**，不是"资源未找到"或"请求非法"，
-      // 用 400/404 会让调用方把业务结论当成传输层故障。200 不代表改动生效——必须看 body 的 ok。
-      // 只有 405（方法错）与 400（JSON 坏了）仍是协议层错误码，全插件只有这两处不是 200。
-      const fail = (reason: string, message: string): RouteResult => ({
-        kind: 'json',
-        status: 200,
-        obj: { ok: false, reason, message },
-      });
-      let payload: { id?: unknown; display?: unknown };
-      try {
-        payload = JSON.parse(body ?? '') as { id?: unknown; display?: unknown };
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const petId = typeof payload.id === 'string' ? payload.id.trim() : '';
-      const nextDisplay = String(payload.display ?? '');
-      // id **必填**（与 9 条 `?pet=` 路由同一对词汇：没给 → pet-required；不存在 → unknown-pet）
-      if (!petId) return fail('pet-required', 'pet 必填：要指定操作哪只桌宠');
-      if (!PET_DISPLAY_SET.has(nextDisplay)) {
-        return fail('bad-request', `display 必须是 web / desktop / both / none：${nextDisplay}`);
-      }
-      let merged: Record<string, Record<string, unknown>>;
-      try {
-        merged = readAllConfig(configPaths);
-      } catch (e) {
-        return fail('generate-error', e instanceof Error ? e.message : String(e));
-      }
-      // 命中不到有两种可能：id 根本不存在，或该实例在合并时**因 id 与其它条目重复被跳过**（于是不在
-      // 聚合里）。两种都只能按"没有这只桌宠"报——绝不能凭 id 去猜它"应该"属于哪个文件。
-      const hit = findPetInstance(merged, petId);
-      if (!hit) return fail('unknown-pet', `没有这只桌宠：${petId}`);
-      // 目标层：main → 用户主配置；其余 → 文件宠物自己的配置（.json 或 .jsonc，定位统一走 ./config）
-      let layerPath: string;
-      let layerDir: string;
-      let existing: Record<string, unknown> | undefined;
-      if (hit.entry === 'main') {
-        layerPath = userConfigPath;
-        layerDir = userRoot;
-        existing = readUserConfig(configPaths);
-      } else {
-        const file = readPetConfigEntry(configPaths, hit.entry);
-        if (!file) {
-          return fail('generate-error', `宠物条目配置文件找不到：${hit.entry}`);
-        }
-        layerPath = file.path;
-        layerDir = petConfigDir;
-        existing = file.raw;
-      }
-      // 整段替换语义：saveUserConfig 重建的是整个 pets 数组，必须带上**该层全部**宠物，只把目标
-      // 那只的 display 换掉（漏掉别的 = 把它们从配置里删掉）。
-      const layerPets = Array.isArray(hit.conf.pets) ? (hit.conf.pets as Record<string, unknown>[]) : [];
-      const pets = layerPets.map((p) => (String(p.id) === petId ? { ...p, display: nextDisplay } : p));
-      const clean = saveUserConfig({ pets }, existing);
-      if (!clean) return fail('bad-request', '宠物配置非法');
-      try {
-        await mkdir(layerDir, { recursive: true });
-        await writeFile(layerPath, JSON.stringify(clean, null, 2), 'utf8');
-      } catch (e) {
-        return fail('generate-error', e instanceof Error ? e.message : String(e));
-      }
-      // 配置变更信号（**只在写盘成功之后**：失败时不该动版本号，否则浏览器白重拉一次 /config）。
-      // 这是全插件**唯一**写 sections.config 的地方：保存 / 同步配置的调用方自己就拿到了成品聚合
-      // （响应体），桌面端由下面的 syncDesktop() 重启，都不需要这个信号；
-      // 而桌面端右键改 display 时浏览器页面**不是发起方**，只能靠它发现「配置被别处改过」。
-      state.writeSection('config', {});
-      // 占用锁：改成 `none`（桌面端右键「关闭桌面显示」）＝ 用户主动隐藏/关闭，属于**抢占**——
-      // 撤销本轮占用（cause: preempted）。不做的话宠物会被锁到 TTL 到点，而用户明明已经把它藏了
-      // （issue #122：「用户主动停止、隐藏或关闭时，也应能取消联动，避免宠物被永久锁住」）。
-      // 只认 `none`：web/desktop/both 是换显示位置，不是"用户接管"。
-      if (nextDisplay === 'none') lock.release({ petId, force: true });
-      // 不 await：发起者很可能就是**即将被这次重载换掉的**桌面 Helper（与 /reload 同一处境）。
-      // 写盘已经落定，重启结果不需要回给调用方。
-      void syncDesktop();
-      // 响应体 = 改动后的**成品聚合**（与 PUT / POST /config 同形）：调用方（浏览器端右键菜单）
-      // 直接把它交给 petBridge.reload，不必再发一次 GET /config —— 与设置页保存走的是同一条路，
-      // 也就不会拿到可能陈旧的配置（现场表现：不返回聚合时浏览器端要刷新才生效）。
-      return { kind: 'json', status: 200, obj: readAllConfig(configPaths) };
-    }
-
-    // 桌面端「重载配置」（右键菜单 → POST /reload）：重启桌面 Helper，全部桌面宠物窗口按最新配置重建。
-    // 与保存走**同一条**重启路径（syncDesktop：串行队列 + 等旧进程真正退出再起新的），
-    // 所以宠物数量 / display / size 的变化同样生效——渲染端就地重拉配置做不到这几项
-    // （每只宠物一个窗口，是宿主启动时按 DSH_PET_PETS 建的）。
-    // 注意：发起者就是**即将被重启的那个 helper**，本响应不保证送达，因此不 await 重启、立刻回 200。
-    if (rest === 'reload') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      // 热键先落盘再重开小窗：设置页刚改的那几个键要赶在壳启动前写进 hotkeys.json
-      writeHotkeysFile();
-      void syncDesktop();
-      return { kind: 'json', status: 200, obj: { reloading: true } };
-    }
-
-    // 配置文件路径 + 存储位置清单（设置页「高级配置」与「卸载与存储」展示用）
-    if (rest === 'config/meta') {
-      return {
-        kind: 'json',
-        status: 200,
-        obj: {
-          user: userConfigPath,
-          default: join(PACKAGE_ROOT, 'assets', 'config.jsonc'),
-          animations: thumbUserRoot,
-          memes: memesUserRoot,
-          // 全部落盘位置（本包用户数据 / Electron 运行时 / 桌面端缓存 / 下载缓存 / 插件本体）：
-          // 前两条直接传真实写入方的路径，不在这里重拼目录名
-          storage: storageEntries({
-            userDataRoot: userRoot,
-            electronDir: electronLandingDir(),
-            home: homedir(),
-            packageRoot: PACKAGE_ROOT,
-          }),
-          // profile 名（拼卸载命令 dsh plugin --profile <名> remove dsh-pet；反推不出时为空串）
-          profile: profileNameFrom(PACKAGE_ROOT) ?? '',
-        },
-      };
-    }
-
-    // 第三方右键菜单（供别的插件注册自己的菜单项）。四个方法：
-    //   POST   /menu/item    注册（该 owner 的菜单项**整体覆盖**）
-    //   DELETE /menu/item    清除该 owner 的全部菜单项（幂等）
-    //   GET    /menu/events  查询触发（读取即消费；?wait= 长轮询）
-    //   POST   /menu/click   渲染端点击上报（内部通道，第三方不调）
-    // 业务失败一律 200 + { ok:false, reason, message }（与 /anim、/lock 等同口径）；
-    // 400 只留给「JSON 坏了」，405 只留给方法错。
-    // 注册表在进程内存（./menu），快照写进 S 的 sections.menu：两端右键菜单据此拼「更多」，
-    // 因此注册后**不用重启桌面 Helper**，下一拍 /state 就到了（长轮询下几乎是立即）。
-    if (rest === 'menu/item') {
-      if (method === 'DELETE') {
-        const result = menuRegistry.clear(url.searchParams.get('owner') ?? '');
-        if (!result.ok) {
-          return { kind: 'json', status: 200, obj: { ok: false, reason: result.reason, message: result.message } };
-        }
-        state.writeSection('menu', { items: menuRegistry.snapshot() });
-        return { kind: 'json', status: 200, obj: { ok: true, removed: result.removed } };
-      }
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? '');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const result = menuRegistry.register(parsed);
-      if (!result.ok) {
-        return { kind: 'json', status: 200, obj: { ok: false, reason: result.reason, message: result.message } };
-      }
-      // 写入会唤醒所有挂起的长轮询；两端拿到新 counter 就重拼菜单（下一次右键即生效）
-      state.writeSection('menu', { items: menuRegistry.snapshot() });
-      return { kind: 'json', status: 200, obj: { ok: true } };
-    }
-
-    if (rest === 'menu/events') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const owner = url.searchParams.get('owner') ?? '';
-      const rawWait = Number(url.searchParams.get('wait') ?? '0');
-      const waitMs = Number.isFinite(rawWait) && rawWait > 0 ? Math.min(rawWait, MENU_WAIT_MAX_MS) : 0;
-      // 挂起等待期间调用方断开：不额外处理（最多白挂 MENU_WAIT_MAX_MS，无状态残留）
-      const events = await menuRegistry.poll(owner, waitMs);
-      // owner 不存在（没注册过 / 被清除了 / 宿主重启过）：业务失败，仍是 200
-      if (events === null) {
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'unknown-owner', message: '这个 owner 没有注册，重新注册即可' },
-        };
-      }
-      return { kind: 'json', status: 200, obj: { ok: true, events } };
-    }
-
-    if (rest === 'menu/click') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? '');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      // delivered=false（项已不在）= 正常竞态：渲染端拿的是上一拍快照，仍回 200
-      return { kind: 'json', status: 200, obj: menuRegistry.click(parsed) };
-    }
-
-    // 可选模型清单（设置页「AI 模型」两个下拉框的数据源）：与 DSH 自己的模型选择器**同源**——
-    // 都来自宿主 llm 服务：listProviders = 已注册的实时服务商路由，listModels(provider) = 该路由下的模型。
-    // 只读、无副作用；某个服务商列模型失败（适配器不支持 / 网络）只让它空着，不拖垮整张清单。
-    // 服务商路由一个都没注册时回落到 listConfigurableProviders（适配器声明可配置的路由），
-    // 免得下拉框空着——那种路由调用失败会由生成侧的回落兜住。
-    if (rest === 'models') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      try {
-        const llm = ctx.llm as
-          | {
-              listProviders?: () => Array<{ id?: unknown; name?: unknown }>;
-              listConfigurableProviders?: () => Array<{ provider?: unknown; displayName?: unknown }>;
-              listModels?: (provider: string) => Promise<Array<{ id?: unknown; name?: unknown }>>;
-            }
-          | undefined;
-        const named = (id: unknown, name: unknown): { id: string; name: string } => {
-          const pid = String(id ?? '');
-          return { id: pid, name: String(name ?? '') || pid };
-        };
-        let providers = (typeof llm?.listProviders === 'function' ? llm.listProviders() : []).map((p) =>
-          named(p?.id, p?.name),
-        );
-        if (providers.length === 0 && typeof llm?.listConfigurableProviders === 'function') {
-          providers = llm.listConfigurableProviders().map((p) => named(p?.provider, p?.displayName));
-        }
-        providers = providers.filter((p) => p.id);
-        const catalog = await Promise.all(
-          providers.map(async (p) => {
-            let models: Array<{ id: string; name: string }> = [];
-            try {
-              const list = await llm?.listModels?.(p.id);
-              models = (Array.isArray(list) ? list : []).map((m) => named(m?.id, m?.name)).filter((m) => m.id);
-            } catch {
-              /* 单个服务商列不出模型：留空即可（下拉框里该服务商只有「跟随当前对话」可选） */
-            }
-            return { ...p, models };
-          }),
-        );
-        return { kind: 'json', status: 200, obj: { providers: catalog } };
-      } catch (e) {
-        return { kind: 'json', status: 500, obj: { error: e instanceof Error ? e.message : String(e) } };
-      }
-    }
-
-    // 轮询统一状态（S）：/dsh-pet-7340/state（GET，no-cache）——前端轮询的**唯一**数据源
-    // （余额 / 工作状态 / 通知 / 配置变更信号 / 宠物说话，形状见 ./state）。
-    // 只读、纯内存、**零副作用**：绝不在这里触发外部调用或模型生成——那会把所有人的轮询拖死；
-    // 也**不在这里碰磁盘**（早先这里现算配置文件的 mtime 指纹，等于每拍读一次盘，
-    // 桌面端一窗一宠各自轮询 → N 倍；配置变更信号已改走 sections.config 叶子）。
-    //
-    // **长轮询**：带 `?since=&timeout=`（成对必填）时，若调用方手里的版本与当前相同就**挂起**，
-    // 直到任意叶子被写过（立刻返回）或超时。不带这两个参数 = 立刻返回全量（改造前的语义）。
-    // 等待语义与 GET /playback/{id} 的 wait 是同一套：上限同值、断线走同一个 signal 收尸、
-    // 卸载走 cancelAll()。区别只有一个——那边的唤醒条件是"某条记录进入某个状态"，
-    // 这边是"任意叶子被写过"，所以等待者是全局集合，一次写入唤醒所有人。
-    if (rest === 'state') {
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const headers = { 'cache-control': 'no-cache, no-store' };
-      const parsed = parseStateWaitQuery(url.searchParams.get('since'), url.searchParams.get('timeout'));
-      if (parsed.kind === 'error') return { kind: 'json', status: 400, obj: { error: parsed.error } };
-      const current = state.read();
-      // 两者都没传 → 立刻返回；已经有新东西 → 也立刻返回（别白等一整个 timeout）。
-      // timeout=0 走挂起分支，下一拍就醒，等价"立刻返回"，这里不特判。
-      if (parsed.kind === 'none' || current.counter !== parsed.since) {
-        return { kind: 'json', status: 200, obj: current, headers };
-      }
-      const since = parsed.since;
-      return await new Promise<RouteResult>((resolveWait) => {
-        let settled = false;
-        /** 收尾：只认第一次（唤醒 / 超时 / 取消 / 调用方断开 都可能先后到达） */
-        const settle = (result: RouteResult): void => {
-          if (settled) return;
-          settled = true;
-          resolveWait(result);
-        };
-        // 唤醒时**才** read()：store 保证"叶子已写定"之后才叫醒，所以这里拿到的一定是新状态
-        const cancel = state.wait({
-          since,
-          timeoutMs: parsed.timeoutMs,
-          onWake: () => settle({ kind: 'json', status: 200, obj: state.read(), headers }),
-        });
-        // 调用方断开：取消等待者（清掉它的超时定时器），以"无需应答"收尾。
-        const onAbort = (): void => {
-          cancel();
-          settle({ kind: 'none' });
-        };
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        signal?.addEventListener('abort', onAbort, { once: true });
-      });
-    }
-
-    // 外部写入工作状态：/dsh-pet-7340/work-status
-    //   POST   = 设置固定外部槽 `api` 的档位（可选任务文案）；任务文案省略 = 保留原值，null = 清空
-    //   DELETE = 清空外部槽回空闲（幂等）
-    // 只解决"外部程序把状态告诉桌宠"，不做多写者仲裁/租约/会话管理；
-    // 外部槽与 DSH 会话一起参与现有优先级（waiting > error > working > thinking > result > success）。
-    if (rest === 'work-status') {
-      if (method === 'DELETE') {
-        if (workStatus.clear(EXTERNAL_WORK_SESSION)) publishWorkStatus();
-        return { kind: 'text', status: 204, body: '' };
-      }
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      if (Buffer.byteLength(body ?? '', 'utf8') > 8 * 1024)
-        return { kind: 'json', status: 413, obj: { error: 'body too large' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? '');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      const payload = parsed as { state?: unknown; task?: unknown };
-      const state = payload.state;
-      if (typeof state !== 'string' || !(HOST_WORK_STATUS_STATES as readonly string[]).includes(state))
-        return { kind: 'json', status: 400, obj: { error: 'invalid state' } };
-      let task: string | null | undefined;
-      if (Object.prototype.hasOwnProperty.call(payload, 'task')) {
-        if (payload.task === null) {
-          task = null;
-        } else if (typeof payload.task === 'string') {
-          const trimmed = payload.task.trim();
-          if (trimmed === '') {
-            task = null;
-          } else if (Array.from(trimmed).length > TASK_TEXT_MAX) {
-            return {
-              kind: 'json',
-              status: 400,
-              obj: { error: `task too long (max ${TASK_TEXT_MAX} code points)` },
-            };
-          } else {
-            task = trimmed;
+      providers = providers.filter((p) => p.id);
+      const catalog = await Promise.all(
+        providers.map(async (p) => {
+          let models: Array<{ id: string; name: string }> = [];
+          try {
+            const list = await llm?.listModels?.(p.id);
+            models = (Array.isArray(list) ? list : []).map((m) => named(m?.id, m?.name)).filter((m) => m.id);
+          } catch {
+            /* 单个服务商列不出模型：留空即可（下拉框里该服务商只有「跟随当前对话」可选） */
           }
-        } else {
-          return { kind: 'json', status: 400, obj: { error: 'invalid task' } };
-        }
-      }
-      externalWorkSeq += 1;
-      workStatus.setState(EXTERNAL_WORK_SESSION, state as HostWorkStatusState, externalWorkSeq);
-      if (task !== undefined) workStatus.setTask(EXTERNAL_WORK_SESSION, task);
-      publishWorkStatus();
-      return {
-        kind: 'json',
-        status: 200,
-        obj: {
-          state: workStatus.stateOf(EXTERNAL_WORK_SESSION) ?? state,
-          task: workStatus.taskOf(EXTERNAL_WORK_SESSION),
-        },
-      };
-    }
-
-    // 余额：/dsh-pet-7340/balance（POST = 立即刷新一次并写入 S，返回 {ok}）
-    // 动作端点，**不返回余额数据**——数据只有一个出口（/state），这里只负责"让它刷新"。
-    // 改造前这里是 GET（直接查余额）+ /balance/trigger（1s 计数轮询）两个端点，都已删除：
-    // 前端不再各自定时查余额（host 定时器统一查，两端共享一份），也不再需要计数轮询中转。
-    if (rest === 'balance') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      await refreshBalance(true); // manual：用户主动要的，余额不可用时前端必弹文字说明
-      // ok 只表示"这次刷新动作完成了"；余额本身是否可用在 S 的 data 里（ok:false 会弹文字说明气泡）
-      return { kind: 'json', status: 200, obj: { ok: true } };
-    }
-
-    // 占用锁：/dsh-pet-7340/lock?pet=<id>          （POST = 取锁 / 续期，二合一）
-    //         /dsh-pet-7340/lock/release?pet=<id>  （POST = 释放）
-    //
-    // issue #122 第 4 项「独立动作/气泡占用」。一把锁、**全有全无**：拿锁 → 回 lockId；占用期间
-    // 除持锁者外全静音（5 个动作端点要带 `?lock=`，内部自动来源各自让路）；释放 → 一切复原。
-    //
-    // 与 /playback 的分工：那个是"这一次点播播完没有"的**回执**，这个是"这段时间归谁控制"的**租约**。
-    // 锁自己占一个叶子（`pets.<id>.lock`）：渲染端必须能读到它才能冻结自己——宿主停不掉一段
-    // 正在播的视频，"完全静止"最终是渲染端执行的。
-    //
-    // 取锁 / 续期**二合一**（`lockId` 给了 = 续期）：续期是持锁者每隔几秒就要做一次的**心跳**，
-    // 而这一次调用同时就是"我的锁还在吗"的探测器——丢了会回 lock-lost + cause，所以不需要
-    // 单独的"查锁"端点。真值表与墓碑语义见 ./lock 的 acquire。
-    //
-    // 失败一律 HTTP 200 + ok:false（与其他动作端点口径一致）；只有 405 / 400 不是 200。
-    if (rest === 'lock' || rest === 'lock/release') {
-      const isRelease = rest === 'lock/release';
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      try {
-        // pet **必填**且必须真实存在（与 /anim、/broadcast 同一口径，见 requirePet）
-        // surface 只对**取锁**这一支校验：`/lock/release` 必须永远能成功（否则宠物中途被隐藏就撤不掉锁）
-        const who = requirePet(url.searchParams, () => readAllConfig(configPaths), { surface: !isRelease });
-        if (!who.ok) return who.res;
-        const petId = who.petId;
-        if (isRelease) {
-          const d = lock.release({ petId, lockId: o.lockId, force: o.force });
-          if (!d.ok) {
-            const obj: Record<string, unknown> = { ok: false, reason: d.reason, message: d.message };
-            if (d.reason === 'lock-lost') obj.cause = d.cause;
-            return { kind: 'json', status: 200, obj };
-          }
-          // 幂等：当前没有锁同样回 ok（"让锁消失"这个意图在空状态下已经成立）
-          return { kind: 'json', status: 200, obj: { ok: true } };
-        }
-        const d = lock.acquire({ petId, lockId: o.lockId, ttl: o.ttl });
-        if (!d.ok) {
-          const obj: Record<string, unknown> = { ok: false, reason: d.reason, message: d.message };
-          if (d.reason === 'locked') obj.expiresAt = d.expiresAt; // 让对方知道何时能重试
-          if (d.reason === 'lock-lost') obj.cause = d.cause;
-          return { kind: 'json', status: 200, obj };
-        }
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: true, lockId: d.lockId, petId: d.petId, expiresAt: d.expiresAt },
-        };
-      } catch (e) {
-        // 配置读取失败等（安装损坏）→ 显式失败，不静默（与其他动作端点同一口径）
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 碎碎念：/dsh-pet-7340/whisper?pet=<id>（POST = 立即让桌宠新说一句，返回 {ok,text,image?}）
-    // 文本**照旧**写进 S 的 pets.<id>.say（碎碎念/命令气泡/对话回复同一个叶子），同时随响应带回——
-    // 两条出口给的是同一份文本；其它消费端（网页/桌面/第三方监听）仍从 /state 读。
-    // 手动语义不受 whisperEnabled 门控：那个字段只关自动周期（与改造前一致）。
-    if (rest === 'whisper') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      try {
-        // pet **必填**且必须真实存在：收紧前这里是 `?? ''`——空串会让人设/配图按 main 条目取、
-        // 生成结果写进没人消费的 `pets[""].say`，还回 ok:true（钱花了、话丢了、调用方以为成功）。
-        const who = requirePet(url.searchParams, () => readAllConfig(configPaths), { surface: true });
-        if (!who.ok) return who.res;
-        const r = await publishWhisper(who.petId);
-        if (r.ok) {
-          return {
-            kind: 'json',
-            status: 200,
-            obj: { ok: true, text: r.text, ...(r.image ? { image: r.image } : {}) },
-          };
-        }
-        // 真实 reason 原样透出（独立模式是 `provider-missing`，见 ./whisper 的联合体）——
-        // 不再把一切失败糊成 generate-error，调用方据此能分清"没配模型"与"生成炸了"。
-        const obj: Record<string, unknown> = { ok: false, reason: r.reason };
-        if (r.message) obj.message = r.message;
-        return { kind: 'json', status: 200, obj };
-      } catch (e) {
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 第三方投喂：/dsh-pet-7340/broadcast?pet=<id>（POST = 把一段**外部给定的**文本写进桌宠气泡）
-    // 与 /whisper 的区别：这个**不生成**，调用方自己给文本——宿主侧其他插件（女仆巡检等）
-    // 想说自己的话时用它，桌宠就成了那套人格的"实体"（见 issue #76）。
-    // 写入 S 的 pets.<id>.say —— 与碎碎念/对话回复**同一个叶子**，两端 1s 内自动显示，前端零改动。
-    // 动作端点，只回 {ok}；文本本身从 /state 读。
-    // 校验（不通过一律 HTTP 200 + ok:false，与 /chat 的失败口径一致）：
-    //   text 必填、trim 后非空（**不设长度限制，也不限频**：内容与频率由调用方自己负责）；
-    //   pet **必填**（空串 → pet-required），且须真实存在（否则 unknown-pet）；
-    //   image / url **配图的两种形态，二选一**（两个都给 = bad-request）：
-    //     image 只认**该条目表情包池内的名称**（池内命中即用其规范名）；
-    //     url 是第三方自带的完整地址，不查池（issue #122 第 1 条：素材由第三方自己托管），
-    //     scheme 由宿主卡在 http/https。**宿主不做代理**：跨域由浏览器强制，插件绕不过去。
-    //   duration 可选，气泡显示时长（ms）；缺省 10s，`0` = 字面意思「不显示」，负数/非有限数拒绝；
-    //   anim 可选，是否联动 events.whisper 动画；只有严格 false 才关闭（宽松口径）。
-    // 听的口型：/dsh-pet-7340/ear（POST {phase:'listen'|'think'|'idle'}）。
-    // 听.py 只管录音和出字，壳（ear.js）把「在录 / 出字了 / 有回复了」翻译成这三种状态。
-    if (rest === 'ear') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      const phase = o.phase === 'listen' ? 'listen' : o.phase === 'think' ? 'think' : 'idle';
-      setEarPhase(phase);
-      // 【11-18】按 Alt+T 开录 = 4 级手动：屏幕想让路，别在她听你说话时插嘴
-      if (phase === 'listen') noteCommand('hotkey', '听一句');
-      // 【11-18】听不清 / 没录到东西：让她在屏上说一句，别只写日志
-      const note = typeof o.note === 'string' ? o.note.trim().slice(0, 60) : '';
-      if (note !== '') pushHint('status', note, 'event', 2_000);
-      return { kind: 'json', status: 200, obj: { ok: true, phase: earPhaseNow() } };
-    }
-
-    if (rest === 'broadcast') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      // 【11-18】在听 / 嘴忙都不许从外面插进来（文档 9.10：嘴忙就丢）
-      if (earPhaseNow() === 'listen' || speakBusy()) {
-        return { kind: 'json', status: 200, obj: { ok: false, reason: 'ear-busy', skipped: true } };
-      }
-      // 判定 + 门禁 + 写叶子全在 core（唯一实现）；这里只负责把请求翻成 SayInput、回状态码。
-      return {
-        kind: 'json',
-        status: 200,
-        obj: core.say(
-          {
-            petId: String(url.searchParams.get('pet') ?? ''),
-            text: o.text,
-            image: o.image,
-            url: o.url,
-            duration: o.duration,
-            anim: o.anim,
-            surface: String(url.searchParams.get('surface') ?? ''),
-          },
-          url.searchParams,
-        ),
-      };
-    }
-
-    // 歌词气泡：/dsh-pet-7340/lyric?pet=<id>&surface=<desktop|browser>（POST）
-    // body `{ text, instrumental? }`：text 是**当前该显示的那一句**（整句替换，不是增量）；
-    // 空串 = 立即隐藏（幂等）。instrumental=true 时前端只把它当"器乐段提示"排版。
-    // 与 say 的关系：独立叶子 `pets.<id>.lyric`，**不抢说话气泡**、也不被说话气泡抢走；
-    // 与锁的关系：**不做占用锁门禁**（谁在跟桌宠打字不该挡住歌词），只做显示端校验。
-    if (rest === 'lyric') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      return {
-        kind: 'json',
-        status: 200,
-        obj: core.lyric(
-          {
-            petId: String(url.searchParams.get('pet') ?? ''),
-            text: o.text,
-            instrumental: o.instrumental,
-            surface: String(url.searchParams.get('surface') ?? ''),
-          },
-          url.searchParams,
-        ),
-      };
-    }
-
-    // 清空气泡：/dsh-pet-7340/bubble/clear?pet=<id>（POST = 收起该宠物**当前正显示的说话气泡**）
-    // 与 /broadcast 的关系：投喂写气泡，这个收气泡；两者共用同一个叶子（pets.<id>.say）。
-    // 清空靠叶子里的 `{ clear: true }` 标记——**空文本表达不了这个动作**：消费端的 readSay
-    // 会把空文本判成非法、整拍跳过，所以必须有一个独立的形态（见 src/shared/state.ts 的 SayCue）。
-    // 只收说话气泡：余额气泡、工作状态气泡、以及 anim/position/throw 三个叶子**都不动**
-    // （气泡与动作是两把锁，分别释放——issue #122 第 5 条）。
-    // 幂等：当前没有气泡也回 { ok: true }（"让气泡消失"这个意图在空状态下已经成立）。
-    // 无请求体；动作端点，只回 {ok}。
-    if (rest === 'bubble/clear') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      try {
-        const cfg = readAllConfig(configPaths);
-        const d = decideBubbleClear({
-          cfg,
-          requested: String(url.searchParams.get('pet') ?? ''),
-        });
-        if (!d.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: d.reason, message: d.message } };
-        const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
-        if (noSurface) return noSurface;
-        const blocked = lockBlocked(d.petId, url.searchParams);
-        if (blocked) return blocked;
-        // 收气泡也走唯一入口（契约测试要求写 say 叶子只许三个函数）
-        clearSayBubble(d.petId, 'chat');
-        return { kind: 'json', status: 200, obj: { ok: true } };
-      } catch (e) {
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 点播动画：/dsh-pet-7340/anim?pet=<id>（POST = 让桌宠播一段动画）
-    // 两种形态**二选一**（issue #122 第 1 条）：
-    //   name = 池内的动画名。效果与右键菜单点「动作」树**完全一致**——两端都复用同一个菜单动作
-    //     处理函数（浏览器 handleMenuAction / 桌面 sprite.onMenuAction），宿主只负责把名字送到。
-    //     写入 S 的 pets.<id>.anim，前端发现 counter 变化后换源播放（**名字即文件名**）。
-    //   url = 第三方自带的素材完整地址。**不查动画池**（素材在别人手里，池里当然没有这个名字），
-    //     前端拿到后**直接换源播一次，不走菜单语义**——裸地址没有"文字类要镜像修正 /
-    //     移动类走真实位移"这些属性。scheme 由宿主卡在 http/https。
-    // 动作端点，只回 {ok}（成功时另带回执编号 playbackId）。
-    // 校验（不通过一律 HTTP 200 + ok:false，与其他动作端点口径一致）：
-    //   name / url 必须**恰好给一个**：两个都给或都不给 = 意图不明 → bad-request；
-    //   name 必须在该宠物 animations 配置能点到的集合内
-    //   （播放端对不存在的动画没有兜底：名字即文件名 → 404 → 加载失败 → 表现为"点了没反应"，
-    //    所以必须在这里拦住，而不是写进 S 让前端白跑一趟）；
-    //   url 必须是 http/https 的完整地址（`file:` 会让桌面端渲染进程能读本地任意文件）；
-    //   pet **必填**（空串 → pet-required），且须真实存在（否则 unknown-pet）；
-    //   facing **可选**（left / right）：给了就必须合法（非法 → bad-request），**没给就不动朝向**
-    //     ——叶子里连字段都不写，渲染端保持宠物当前朝向（不是"回落 left"）。显式值优先于渲染端
-    //     "文字类动画点播前强制朝左"那条镜像修正（调用方明确要哪个朝向就给哪个）。
-    if (rest === 'anim') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      try {
-        const cfg = readAllConfig(configPaths);
-        const d = decideAnim({
-          cfg,
-          requested: String(url.searchParams.get('pet') ?? ''),
-          name: o.name,
-          url: o.url,
-          facing: o.facing,
-        });
-        if (!d.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: d.reason, message: d.message } };
-        // 显示端对齐：不满足 → pet-not-displayed（+ 实际 display），早于锁门禁
-        const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
-        if (noSurface) return noSurface;
-        // 占用门禁：持锁者自己的点播照放行（那是它的演出），别人一律拒
-        const blocked = lockBlocked(d.petId, url.searchParams);
-        if (blocked) return blocked;
-        // 播放回执：受理时建记录（accepted），并把编号随叶子一起下发——渲染端据此上报。
-        // 记录里的标识：name 形态是动画名，url 形态就是那个地址（纯记录，不参与任何判定）。
-        // 叶子形状：name 与 url **恰好一个**（判定层保证），消费端按字段名决定走不走菜单语义
-        // ——url 是裸地址，没有"文字类要镜像修正 / 移动类走真实位移"这些属性。
-        // `facing` 只在调用方**显式给了**时才进叶子：没给 = 不动朝向，叶子里连字段都没有
-        //（消费端据此区分"没要求"和"要求 left"，不会把缺省当成 left）。
-        const record = playback.create(d.petId, d.url ?? d.name ?? '');
-        state.writePet(d.petId, 'anim', {
-          ...(d.url !== undefined ? { url: d.url } : { name: d.name }),
-          playbackId: record.playbackId,
-          ...(d.facing === undefined ? {} : { facing: d.facing }),
-        });
-        return { kind: 'json', status: 200, obj: { ok: true, playbackId: record.playbackId } };
-      } catch (e) {
-        // 配置读取失败等（安装损坏）→ 显式失败，不静默
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 位置与抛掷：/dsh-pet-7340/position 与 /dsh-pet-7340/throw（POST）——两条**运动指令**。
-    //
-    // 与 /anim 同族：受理后写进 S 的宠物叶子（pets.<id>.position / pets.<id>.throw），由渲染端消费。
-    // 位置**不引入任何新运动学**：`mode` 三选一（instant 一帧到位 / spring 拖拽那套过阻尼弹簧 /
-    // line 按 duration 毫秒直线走到），三条路都是渲染端已经有的；抛掷复用已有的 startThrow
-    // （角度/力度换算成初速度），下游的重力/反弹/摩擦/落地 Q 弹/宠物间碰撞一概照旧。
-    // 所以这里只做校验与夹取（纯逻辑在 ./motion-cue，可离线单测）。
-    //
-    // 位置：x/y 是宠物**中心**的归一化坐标（0~1），越界**夹取**并把实际生效值回给调用方。
-    // 抛掷：angle 单位度（0 = 正右，逆时针为正）；power 是力度倍率（1.0 = 1200 px/s 软钳速前）。
-    //
-    // 与用户拖拽撞车时**静默丢弃**：渲染端发现手指正按在宠物身上就丢掉这一拍，但仍然回 ok:true
-    // （动作端点只表示"受理了"，不表示"生效了"，与 /anim 同一契约）。宿主判不了拖拽状态——
-    // 那只有渲染端知道（见两端的 active 标志），所以这里不做拒绝。
-    if (rest === 'position' || rest === 'throw') {
-      const isPosition = rest === 'position';
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body ?? 'null');
-      } catch {
-        return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-      }
-      const o = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      try {
-        const cfg = readAllConfig(configPaths);
-        const requested = String(url.searchParams.get('pet') ?? '');
-        if (isPosition) {
-          const d = decidePosition({
-            cfg,
-            requested,
-            x: o.x,
-            y: o.y,
-            mode: o.mode,
-            duration: o.duration,
-          });
-          if (!d.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: d.reason, message: d.message } };
-          const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
-          if (noSurface) return noSurface;
-          const blocked = lockBlocked(d.petId, url.searchParams);
-          if (blocked) return blocked;
-          // 叶子按模式收敛成最小形状：非 line 模式不带 duration（见 positionLeafData）
-          state.writePet(d.petId, 'position', positionLeafData(d));
-          // 回**夹取后**的实际生效值：调用方不必自己算边界，也不会误以为越界值被照单全收
-          return { kind: 'json', status: 200, obj: { ok: true, x: d.x, y: d.y } };
-        }
-        const d = decideThrow({ cfg, requested, angle: o.angle, power: o.power });
-        if (!d.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: d.reason, message: d.message } };
-        const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
-        if (noSurface) return noSurface;
-        const blocked = lockBlocked(d.petId, url.searchParams);
-        if (blocked) return blocked;
-        state.writePet(d.petId, 'throw', { angle: d.angle, power: d.power });
-        return { kind: 'json', status: 200, obj: { ok: true } };
-      } catch (e) {
-        // 配置读取失败等（安装损坏）→ 显式失败，不静默（与 /anim 同一口径）
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 实况：/dsh-pet-7340/pose?pet=<id>        （GET  = 第三方读**桌面端**的实况快照）
-    //       /dsh-pet-7340/pose/report?pet=<id> （POST = **桌面渲染端**上报，内部通道）
-    //
-    // 为什么只有桌面端走这条路：桌面宠物**一窗一只**，位置全局唯一一份 → 宿主快照语义干净；
-    // 而网页端的位置**天生每个页面一份**（开两个标签页时两边本来就不同），塞进宿主快照必然是
-    // 错的（后写者覆盖先写者）。所以网页端走**页面内**的 Cordis 只读服务 `petApi7340`
-    // （src/client/pose.ts）——两边**字段名与坐标口径完全一致**（中心点归一化 0~1，与 /position
-    // 同源），只是"取"的方式不同。
-    //
-    // 上报是**变化时推 + 节流**（拖拽 / 走位 / 抛掷 / position 指令 / turn 转身），不是轮询。
-    //
-    // 本端点**不要求 `surface`**：它是**读**端点（`GET /chat`、`GET /playback` 同样不带），而且它
-    // 的定义域本身只有一个面。宠物配置上就不在桌面显示时用 `pet-not-displayed` 明说。
-    if (rest === 'pose' || rest === 'pose/report') {
-      const isReport = rest === 'pose/report';
-      if (isReport && method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      if (!isReport && method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      // 协议层错误（非法 JSON）先报：与 /anim 同一顺序
-      let parsedPose: unknown;
-      if (isReport) {
-        try {
-          parsedPose = JSON.parse(body ?? 'null');
-        } catch {
-          return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-        }
-      }
-      try {
-        const who = requirePet(url.searchParams, () => readAllConfig(configPaths));
-        if (!who.ok) return who.res;
-        if (isReport) {
-          const p = normalizePoseInput(parsedPose);
-          if (!p.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: p.reason, message: p.message } };
-          pose.set(who.petId, p.pose);
-          return { kind: 'json', status: 200, obj: { ok: true } };
-        }
-        // 桌面端实况只对"显示在桌面"的宠物有意义：配置上就不在桌面 → 明确不可用（附实际 display）
-        const display = String(who.pet.display ?? '');
-        if (!displayCovers('desktop', display)) {
-          return {
-            kind: 'json',
-            status: 200,
-            obj: {
-              ok: false,
-              reason: 'pet-not-displayed',
-              message: who.petId + ' 的显示模式是 ' + display + '；桌面端实况只对 display 含 desktop 的宠物有',
-              display,
-            },
-          };
-        }
-        const snap = pose.get(who.petId);
-        if (snap === undefined) {
-          return {
-            kind: 'json',
-            status: 200,
-            obj: {
-              ok: false,
-              reason: 'pose-unavailable',
-              message: '还没收到过这只宠物的桌面端实况（桌面端没起来，或刚重启还没来得及上报）',
-            },
-          };
-        }
-        return { kind: 'json', status: 200, obj: { ok: true, petId: who.petId, ...snap } };
-      } catch (e) {
-        // 配置读取失败等（安装损坏）→ 显式失败，不静默（与其他端点同一口径）
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 播放回执：/dsh-pet-7340/playback/<id>        （GET 查询，可挂起等待）
-    //           /dsh-pet-7340/playback/<id>/report （POST，**渲染端上报**）
-    //
-    // 记录由**渲染端上报驱动**（见 ./playback）：host 只知道"受理了"，不知道播没播完——
-    // 所以没有 /report 就没有真实回执，查询永远停在 accepted。
-    // 与 S 无关：播放记录是 per-caller 资源（只有发起那次点播的调用方关心、有生命周期、
-    // 数量随第三方调用方增长），放进 1s 全局广播会让每个窗口为每个功能付流量。
-    // 前缀守卫写成**字面量比较**：一是把正则尝试限定在 playback 段（更快、边界更明确），
-    // 二是让 scripts/check-openapi.mjs 的「文档 ↔ 路由实现」对齐检查能认出这条路由
-    //（它靠 rest 与单引号段名的字面量比较从实现里提取路由，纯正则形式的匹配它看不见；
-    //  注意注释里别把那个比较原样写出来，会被同一条正则当成一条真实路由）。
-    const playbackPath = rest === 'playback' || rest.startsWith('playback/') ? parsePlaybackPath(rest) : undefined;
-    if (playbackPath) {
-      const playbackId = playbackPath.playbackId;
-      // ---- 上报（渲染端 → host）：开始播 / 播完 / 失败 / 被打断时各来一次 ----
-      if (playbackPath.isReport) {
-        if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-        let reported: unknown;
-        try {
-          reported = JSON.parse(body ?? 'null');
-        } catch {
-          return { kind: 'json', status: 400, obj: { error: 'invalid JSON body' } };
-        }
-        const o = reported && typeof reported === 'object' ? (reported as Record<string, unknown>) : {};
-        const outcome = playback.report(playbackId, o.status, o.reason);
-        if (outcome === 'unknown') return { kind: 'json', status: 404, obj: { error: 'unknown playback' } };
-        if (outcome === 'invalid') return { kind: 'json', status: 400, obj: { error: 'invalid status' } };
-        // ok / ignored 都回 200：上报是幂等的，"已经这样了"对上报方就是成功
-        // （迟到的 ended 不许覆盖 cancelled——终态保护在 ./playback 里）
-        return { kind: 'json', status: 200, obj: { ok: true } };
-      }
-      // ---- 查询（第三方调用方）----
-      if (method !== 'GET') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      const record = playback.get(playbackId);
-      if (!record) return { kind: 'json', status: 404, obj: { error: 'unknown playback' } };
-      const parsed = parseWaitQuery(url.searchParams.get('wait'), url.searchParams.get('timeout'));
-      if (parsed.kind === 'error') return { kind: 'json', status: 400, obj: { error: parsed.error } };
-      // 两者都没传 = 立刻返回（兜底 / 调试 / 只想知道当下状态的调用方）
-      if (parsed.kind === 'none') {
-        return { kind: 'json', status: 200, obj: { ...record, matched: false } };
-      }
-      const { wait: waitList, timeoutMs } = parsed;
-      // 已经是等的状态之一 → 立刻返回，别白等一整个 timeout
-      if (waitList.includes(record.status)) {
-        return { kind: 'json', status: 200, obj: { ...record, matched: true } };
-      }
-      // 挂起等待：状态进入 wait 集合立刻唤醒（matched:true）；到点回当时的记录（matched:false）。
-      // timeout=0 时 playback.wait 下一拍就唤醒，等价"立刻返回"，这里不特判。
-      return await new Promise<RouteResult>((resolveWait) => {
-        let settled = false;
-        /** 收尾：只认第一次（唤醒 / 超时 / 取消 / 调用方断开 都可能先后到达） */
-        const settle = (result: RouteResult): void => {
-          if (settled) return;
-          settled = true;
-          resolveWait(result);
-        };
-        const cancel = playback.wait({
-          playbackId,
-          wait: waitList,
-          timeoutMs,
-          // 唤醒时**不需要**再取消：store 在回调前已把等待者摘掉（超时定时器也清了）
-          onWake: (r, matched) => settle({ kind: 'json', status: 200, obj: { ...r, matched } }),
-        });
-        // get 之后记录被清理（极端竞态）→ 立刻 404，不挂
-        if (cancel === undefined) {
-          settle({ kind: 'json', status: 404, obj: { error: 'unknown playback' } });
-          return;
-        }
-        // 调用方断开：取消等待者（清掉它的超时定时器），以"无需应答"收尾。
-        // 监听不摘也无妨：signal 只被这次请求持有，请求结束后整条引用链一起回收。
-        const onAbort = (): void => {
-          cancel();
-          settle({ kind: 'none' });
-        };
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        signal?.addEventListener('abort', onAbort, { once: true });
-      });
-    }
-
-    // 对话：/dsh-pet-7340/chat?pet=<id>
-    //   GET  —— 最近记忆窗口（截尾 chatMemoryRounds 轮），弹窗打开时展示（一次性读，不是轮询）
-    //   POST —— 携带历史生成回复并写入记忆；回 {ok,text,image?}，回复同样写 S 的 pets.<id>.say
-    // 记忆唯一读写方 = host（memory.json；浏览器/桌面两端都只是客户端）→
-    // 同一实例的浏览器与桌面天然共享同一份记忆；文件全存不删，
-    // 请求只截尾部 chatMemoryRounds 轮（1 轮 = 1 问 1 答；合并器已按条目填默认）。
-    if (rest === 'chat') {
-      if (method !== 'GET' && method !== 'POST') {
-        return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
-      }
-      try {
-        // `?rounds=`：GET 专属的查看参数——只决定这次读多少轮（不写记忆，也不改变后续对话
-        // 往上下文里带多少，所以 POST 不认它）。与 surface 同一处境：参数级校验放在读盘之前。
-        const roundsRaw = method === 'GET' ? url.searchParams.get('rounds') : null;
-        let roundsOverride: number | null = null;
-        if (roundsRaw !== null && roundsRaw.trim() !== '') {
-          const n = Number(roundsRaw);
-          if (!Number.isInteger(n) || n < 0 || n > 200) {
-            return {
-              kind: 'json',
-              status: 200,
-              obj: { ok: false, reason: 'bad-request', message: 'rounds 必须是 0–200 的整数（不传则用配置）' },
-            };
-          }
-          roundsOverride = n;
-        }
-        // pet **必填**且必须真实存在：收紧前这里是 `?? ''`——人设/配图按 main 条目取，记忆会以那个
-        // （不存在的）id 新建一个分桶，回复写进没人消费的 `pets[""].say`，还回 ok:true。
-        // 惰性 + 记忆化：pet 空串时完全不读配置；GET 分支复用同一次读取。
-        let cfgCache: Record<string, Record<string, unknown>> | undefined;
-        const cfg = (): Record<string, Record<string, unknown>> => (cfgCache ??= readAllConfig(configPaths));
-        // surface 只对 POST 校验：GET 是读记忆，跟宠物显示在哪一端无关
-        const who = requirePet(url.searchParams, cfg, { surface: method === 'POST' });
-        if (!who.ok) return who.res;
-        const petId = who.petId;
-        if (method === 'GET') {
-          // 传了 ?rounds= 就用传的（含 0 = 空历史），没传才回落到配置。
-          // 历史只来自**今天**的回声（跨天即清零），与 chatWithPet 同一份来源。
-          const rounds = roundsOverride ?? memoryRounds(who.conf);
-          const messages = await recentMessages('chat', rounds);
-          return { kind: 'json', status: 200, obj: { ok: true, messages, rounds } };
-        }
-        if (method === 'POST') {
-          const parsed = (JSON.parse(body ?? 'null') as Record<string, unknown> | null) ?? {};
-          const text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
-          if (!text) {
-            return { kind: 'json', status: 200, obj: { ok: false, reason: 'bad-request', message: '消息为空' } };
-          }
-          if (text.length > 2000) {
-            return {
-              kind: 'json',
-              status: 200,
-              obj: { ok: false, reason: 'bad-request', message: '消息过长（限 2000 字）' },
-            };
-          }
-          const result = await chatWithPet(petId, text);
-          return { kind: 'json', status: 200, obj: result };
-        }
-      } catch (e) {
-        // 配置已由 readAllConfig 保证正确（不再有 config-error 分支）；其余（IO/LLM）→ generate-error
-        return {
-          kind: 'json',
-          status: 200,
-          obj: { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) },
-        };
-      }
-    }
-
-    // 动画文件：/dsh-pet-7340/thumb/<素材根>/<file>，扩展名 webm（默认）/ mov（macOS 定制）。
-    // 素材归属按「是否存在该宠物的独立素材目录 `pet/<petId>-animation/`」判定：
-    //   - 存在（pet pack 宠物）：只查自己的目录，查不到即 404 显式报错——绝不混用
-    //   - 不存在（**所有主配置宠物**，main 与用户添加的任意多只）：主素材链
-    //     main-animation/<webm|mov> 优先 → 包内 assets/<webm|mov>（与宠物数量无关，多只共用）
-    // mov（HEVC-with-Alpha）为 macOS Safari/WKWebView 定制格式：默认不随包发布，
-    // 用户从 GitHub Release（assets-mov）下载后放 main-animation/mov/，并把客户端播放
-    // 扩展名常量（src/shared/constants.ts 的 ANIMATION_EXT / 产物 lib/client.js）改为 .mov。
-    // 注意：font / pic 是扁平的 /<scope>/<file>，只有 thumb 是 /<scope>/<petId>/<file>——
-    // 这里先拆 scope，再按 scope 各自拆剩余段，避免 font/pic 被误当作 petId 吞掉文件段。
-    const [scope, ...restParts] = rest.split('/');
-    if (scope === 'font') {
-      const fontRoot = join(PACKAGE_ROOT, 'assets', 'fonts');
-      const fontFile = resolveExisting(fontRoot, restParts.join('/'));
-      if (fontFile === undefined) return { kind: 'text', status: 404, body: 'dsh-pet: font not found' };
-      const ext = fontFile.slice(fontFile.lastIndexOf('.')).toLowerCase();
-      return { kind: 'file', file: fontFile, contentType: MIME[ext] ?? 'application/octet-stream' };
-    }
-
-    // 通知图标：/dsh-pet-7340/pic/<file> → 包内 assets/pic（方形 png，系统通知 icon 用）
-    // 表情包：/dsh-pet-7340/pic/memes/<素材根>/<名称>.png → 按素材根走 memeDirsFor 的目录链
-    // （种类独占目录 → 用户目录 → 包内），与 /thumb 同一套素材归属语义；名称含中文，URL 段已在上方解码。
-    // 旧的两段形式 /pic/memes/<名称>.png 保留：等价于素材根 main 的目录链（未升级的客户端照常取到包内图）。
-    if (scope === 'pic') {
-      if (restParts[0] === 'memes') {
-        const segs = restParts.slice(1);
-        // 段数 ≥ 2 = <素材根>/<名称…>；恰好 1 段 = 旧扁平形式。表情包名称即文件名（不含子目录），
-        // 所以两种形式不歧义；素材根与 /thumb 的 petId 同规矩：含分隔符 / 保留字符即显式 400。
-        const scoped = segs.length >= 2;
-        const assetRoot = scoped ? segs[0] : 'main';
-        if (scoped && (assetRoot.length > 64 || ID_FORBIDDEN.test(assetRoot))) {
-          return { kind: 'text', status: 400, body: 'dsh-pet: invalid asset root' };
-        }
-        const rel = (scoped ? segs.slice(1) : segs).join('/');
-        let picFile: string | undefined;
-        for (const dir of memeDirsFor(assetRoot)) {
-          picFile = resolveExisting(dir, rel);
-          if (picFile !== undefined) break;
-        }
-        if (picFile === undefined) return { kind: 'text', status: 404, body: 'dsh-pet: pic not found' };
-        const ext = picFile.slice(picFile.lastIndexOf('.')).toLowerCase();
-        return { kind: 'file', file: picFile, contentType: MIME[ext] ?? 'application/octet-stream' };
-      }
-      const picRoot = join(PACKAGE_ROOT, 'assets', 'pic');
-      const picFile = resolveExisting(picRoot, restParts.join('/'));
-      if (picFile === undefined) return { kind: 'text', status: 404, body: 'dsh-pet: pic not found' };
-      const ext = picFile.slice(picFile.lastIndexOf('.')).toLowerCase();
-      return { kind: 'file', file: picFile, contentType: MIME[ext] ?? 'application/octet-stream' };
-    }
-
-    if (scope !== 'thumb') {
-      return { kind: 'text', status: 400, body: 'dsh-pet: expected /dsh-pet-7340/thumb/<petId>/<file>' };
-    }
-    // thumb 是三段式：/<scope>/<petId>/<file>——从这里再拆宠物 id 与文件名
-    const [petId, ...nameParts] = restParts;
-    if (!petId || nameParts.length === 0) {
-      return { kind: 'text', status: 400, body: 'dsh-pet: expected /dsh-pet-7340/thumb/<petId>/<file>' };
-    }
-    // petId 是**标识符**（= pet/<名>-animation/ 的 <名>，来源是 pet/ 下的文件名前缀），不是路径片段：
-    // 含分隔符/保留字符即显式 400，早于任何路径拼接判定。合法名（含中文）照常——
-    // 用非法字符类而不是 ASCII 白名单。非法输入不再静默回落到主素材池（攻击尝试与"没有独立素材"可区分），
-    // 也给下面的 resolveAsset 之外再留一道结构性防线。
-    if (ID_FORBIDDEN.test(petId)) {
-      return { kind: 'text', status: 400, body: 'dsh-pet: invalid pet id' };
-    }
-    const fileName = nameParts.join('/');
-    const ext = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
-    if (ext !== '.webm' && ext !== '.mov') {
-      return { kind: 'text', status: 400, body: 'dsh-pet: unsupported animation format (expected .webm or .mov)' };
-    }
-    // 素材归属（按是否存在该宠物的独立素材目录判定，绝不静默混用）：
-    //   - 存在 `pet/<petId>-animation/`（pet pack 宠物，URL 段 = 素材根 assetRoot）：
-    //     只查自己的目录，查不到即 404 显式报错——绝不回落**别的素材**
-    //     （唯一例外：同名的 webm/mov 互换，即下方 mov 缺失时退回 webm）
-    //   - 不存在（**所有主配置宠物**：main 及用户添加的任意多只，共用全局动画池）：
-    //     主素材链——用户 main-animation/<ext 子目录> 优先，其次包内 assets/<ext 子目录>
-    // extraAnimDir 必须先过 resolveAsset：petId 是解码后的 URL 段，Windows 上 %5C 解出的
-    // 反斜杠不会被 rest.split('/') 切开，直接 join 会让 `..\..\x` 逃出用户根读盘。
-    const extraAnimDir = resolveAsset(petConfigDir, petId + '-animation');
-    /** 按扩展名查同名素材（专属目录优先；否则用户根 → 包内根） */
-    const findAnim = (e: string): string | undefined => {
-      const name = fileName.replace(/\.(webm|mov)$/i, '') + e;
-      return extraAnimDir !== undefined && existsSync(extraAnimDir)
-        ? resolveExisting(extraAnimDir, name)
-        : (resolveExisting(userRootFor(e), name) ?? resolveExisting(assetRootFor(e), name));
-    };
-    let file = findAnim(ext);
-    let servedExt = ext;
-    // mov（HEVC-with-Alpha，macOS 定制）不随包发布：缺失时退回同名 webm。
-    // 宿主是唯一知道素材在不在的一方——宁可让 Safari 播黑底（webm 的 alpha 被丢弃），
-    // 也不能让整段动画 404（表现就是宠物完全不显示）。
-    if (file === undefined && ext === '.mov') {
-      const fb = findAnim('.webm');
-      if (fb !== undefined) {
-        file = fb;
-        servedExt = '.webm';
-      }
-    }
-    if (file === undefined) return { kind: 'text', status: 404, body: 'dsh-pet: asset not found' };
-    return { kind: 'file', file, contentType: MIME[servedExt] ?? 'application/octet-stream' };
+          return { ...p, models };
+        }),
+      );
+      return { providers: catalog };
+    },
   };
 
-  /**
-   * 【汐儿 · 11-17 第 5 批】同一个 handler 挂两个前缀：内部 `/dsh-pet-7340`，对外 `/v1`。
-   * 两条走的是同一份逻辑，差别只在门口那道鉴权（`/v1` 不在免令牌名单里，必须带 token）。
-   */
-  /* 【汐儿 · 11-17 第 5 批补】`/v1` 对外门面：统一信封 `{ ok, data }` / `{ ok, error }`。
-   * 不是新的一套业务——全部落到同一份 handlePetRoute 上，只是形状和入口对外固定下来。
-   * 认不出的 /v1/* 仍然按别名落到内部路由，旧调用一律不断。 */
-  const v1Envelope = (result: RouteResult): RouteResult => {
-    if (result.kind !== 'json') return result;
-    const status = result.status ?? 200;
-    const ok = status < 400;
-    return {
-      kind: 'json',
-      status,
-      headers: result.headers,
-      obj: ok ? { ok: true, data: result.obj } : { ok: false, error: result.obj },
-    };
+  // 素材服务（/thumb /pic /font）的接线：路径归属判定全在 ./routes/media（模块化第 23 步）。
+  const mediaRoutes: MediaRouteDeps = {
+    packageRoot: PACKAGE_ROOT,
+    petConfigDir,
+    resolveExisting: (root, rel) => resolveExisting(root, rel),
+    resolveAsset: (root, name) => resolveAsset(root, name),
+    memeDirsFor: (assetRoot) => memeDirsFor(assetRoot),
+    idForbidden: ID_FORBIDDEN,
+    mimeFor: (ext) => MIME[ext] ?? 'application/octet-stream',
+    userRootFor: (ext) => userRootFor(ext),
+    assetRootFor: (ext) => assetRootFor(ext),
   };
-  // 内部路由里有几条把 pet 放在**查询串**（/broadcast?pet=main），/v1 的调用方习惯写在 body 里。
-  // 这里统一搬一次，免得 /v1/show 被回「pet 必填」——11-19 全量测试逮到。
-  const V1_PET_QUERY = new Set(['broadcast', 'say', 'look', 'anim', 'throw', 'lock', 'position', 'lyric']);
-  const V1_SURFACE_QUERY = new Set(['broadcast', 'lyric']);
-  const surfaceOfBody = (body?: string): string | undefined => {
-    if (body === undefined || body === '') return undefined;
-    try {
-      const parsed = JSON.parse(body) as { surface?: unknown };
-      return typeof parsed.surface === 'string' && parsed.surface.trim() !== '' ? parsed.surface.trim() : undefined;
-    } catch {
-      return undefined;
-    }
+
+  // 播放回执的接线：记录本体在 ./playback，路由判定在 ./routes/playback（模块化第 23 步）。
+  // 前缀守卫仍是**字面量比较**（scripts/check-openapi.mjs 靠它从实现里提取路由），所以放在这里。
+  const playbackRoutes: PlaybackRouteDeps = {
+    parsePath: (rest) => (rest === 'playback' || rest.startsWith('playback/') ? parsePlaybackPath(rest) : undefined),
+    parseWait: (wait, timeout) => parseWaitQuery(wait, timeout),
+    report: (id, status, reason) => playback.report(id, status, reason),
+    get: (id) => playback.get(id),
+    wait: (args) => playback.wait(args),
   };
-  const petOfBody = (body?: string): string => {
-    if (body === undefined || body === '') return '';
-    try {
-      const parsed = JSON.parse(body) as { pet?: unknown };
-      return typeof parsed.pet === 'string' ? parsed.pet.trim() : '';
-    } catch {
-      return '';
-    }
+
+  // 对外 /v1 门面（信封 / 别名 / do / media）整块搬去 ./routes/v1（模块化第 22 步）。
+  const v1Routes: V1RouteDeps = {
+    describe: () => registry.describe(),
+    forward: (path, m, b) => handlePetRoute(path, m, b),
   };
-  const v1Forward = async (target: string, method: string, body?: string): Promise<RouteResult> => {
-    const pet = V1_PET_QUERY.has(target) ? petOfBody(body) : '';
-    // /broadcast、/lyric 还要 surface（web / desktop / both / any）；对外门面默认 any（两头都写）
-    const query: string[] = [];
-    if (pet !== '') query.push(`pet=${encodeURIComponent(pet)}`);
-    if (V1_SURFACE_QUERY.has(target)) query.push(`surface=${encodeURIComponent(surfaceOfBody(body) ?? 'any')}`);
-    const suffix = query.length === 0 ? '' : `?${query.join('&')}`;
-    return v1Envelope(await handlePetRoute(`${ROUTE_PREFIX}/${target}${suffix}`, method, body));
-  };
-  const V1_DO_ROUTES: Readonly<Record<string, string>> = {
-    anim: 'anim',
-    throw: 'throw',
-    lock: 'lock',
-    position: 'position',
-    lyric: 'lyric',
-  };
-  /** `/v1/events` 是流，只由 HTTP 侧 petRouteHandler 接；这里返回 undefined 表示「不认识」。 */
-  const handleV1Rest = async (
-    rest: string,
+
+  // 路由分发（谁认领、什么顺序）搬去 ./routes/dispatch（模块化第 25 步）：
+  // 这里只把各条路由接上，一条都不判断。
+  const routeDispatch = createRouteDispatch(
+    ROUTE_PREFIX,
+    {
+      v1: (ctx) => handleV1Rest(ctx.rest, ctx.method, ctx.body, v1Routes, ROUTE_PREFIX),
+      window: (ctx) => handleWindowRoutes(ctx.rest, ctx.method, windowRoutes),
+      config: (ctx) => handleConfigRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, configRoutes),
+      services: (ctx) => handleServicesRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, servicesRoutes),
+      look: (ctx) => handleLookRoute(ctx.rest, ctx.method, ctx.url, ctx.body, lookRoutes),
+      voice: (ctx) => handleVoiceRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, voiceRoutes),
+      summarize: (ctx) => handleSummarizeRoute(ctx.rest, ctx.method, ctx.url, ctx.body, summarizeRoutes),
+      pet: (ctx) => handlePetRoutes(ctx.rest, ctx.method, ctx.body, PET_DISPLAY_SET, petRoutes),
+      menu: (ctx) => handleMenuRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, menuRoutes),
+      status: (ctx) => handleStatusRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, statusRoutes, ctx.signal),
+      say: (ctx) => handleSayRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, sayRoutes),
+      live: (ctx) => handleLiveRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, liveRoutes),
+      motion: (ctx) => handleMotionRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, motionRoutes),
+      playback: (ctx) =>
+        handlePlaybackRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, ctx.signal, playbackRoutes),
+      selfCheck: (ctx) => handleSelfCheckRoute(ctx.rest, ctx.method, selfCheckRoutes),
+      chat: (ctx) => handleChatRoutes(ctx.rest, ctx.method, ctx.url, ctx.body, chatRoutes),
+      features: (ctx) => features.handleRoute(ctx),
+      media: (ctx) => handleMediaRoutes(ctx.rest, mediaRoutes),
+    },
+    { noteSense: (line) => noteSense(line) },
+  );
+
+  const handlePetRoute = async (
+    rawUrl: string,
     method: string,
     body?: string,
-  ): Promise<RouteResult | undefined> => {
-    // describe：接线表自述（有哪些输入 / 想 / 输出），给排查与外部工具看
-    if (rest === 'describe') {
-      return method === 'GET'
-        ? { kind: 'json', status: 200, obj: { ok: true, data: registry.describe() } }
-        : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    }
-    if (rest === 'state') return method === 'GET' ? v1Forward('state', 'GET') : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    if (rest === 'config') return method === 'GET' || method === 'POST' ? v1Forward('config', method, body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    if (rest === 'say') return method === 'POST' ? v1Forward('say', 'POST', body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    if (rest === 'look') return method === 'POST' ? v1Forward('look', 'POST', body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    // show：只冒泡，不出声（对应内部 /broadcast 的语义）
-    if (rest === 'show') return method === 'POST' ? v1Forward('broadcast', 'POST', body) : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    if (rest === 'do') {
-      if (method !== 'POST') return { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-      let kind = '';
-      try {
-        const parsed = JSON.parse(body ?? '{}') as { kind?: unknown };
-        kind = typeof parsed.kind === 'string' ? parsed.kind : '';
-      } catch {
-        kind = '';
-      }
-      const target = V1_DO_ROUTES[kind];
-      if (target === undefined) {
-        return { kind: 'json', status: 400, obj: { ok: false, error: 'do.kind 只收 anim / throw / lock / position / lyric' } };
-      }
-      return v1Forward(target, 'POST', body);
-    }
-    if (rest.startsWith('media/')) {
-      return method === 'GET' ? v1Forward(`thumb/${rest.slice('media/'.length)}`, 'GET') : { kind: 'json', status: 405, obj: { ok: false, error: 'method not allowed' } };
-    }
-    return undefined;
-  };
+    signal?: AbortSignal,
+  ): Promise<RouteResult> => routeDispatch(rawUrl, method, body, signal);
 
-  const petRouteHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-          // 挂起等待（/playback?wait=）期间调用方可能提前断开：据此中止等待，
-          // 否则那个等待者要一直留到超时才回收。'close' 在正常应答后也会触发，但那时监听已摘掉。
-          const abort = new AbortController();
-          const onClose = (): void => abort.abort();
-          res.on('close', onClose);
-          try {
-            // SSE 事件流（每 1 秒推一次变化的 state，15 秒一个心跳注释行）。
-            // 【11-19】桌面壳也改吃这条：`/dsh-pet-7340/events` 与 `/state` 暴露面完全一样
-            // （都是公开读），所以不用令牌；`/v1/events` 仍是要令牌的对外门面。
-            const ssePath = (req.url ?? '').split('?')[0];
-            if (ssePath === '/v1/events' || ssePath === `${ROUTE_PREFIX}/events`) {
-              res.writeHead(200, {
-                'content-type': 'text/event-stream; charset=utf-8',
-                'cache-control': 'no-store',
-                connection: 'keep-alive',
-                'x-accel-buffering': 'no',
-              });
-              let last = '';
-              const lastSay = new Map<string, string>();
-              const lastHint = new Map<string, string>();
-              const emit = (name: string, payload: string): void => {
-                if (!res.writableEnded) res.write(`event: ${name}\ndata: ${payload}\n\n`);
-              };
-              const push = async (): Promise<void> => {
-                const state = await handlePetRoute(`${ROUTE_PREFIX}/state`, 'GET');
-                if (state.kind !== 'json') return;
-                const obj = state.obj as { pets?: Record<string, unknown> };
-                // 明细事件：谁在说、说了什么；副气泡有哪些行。state 只推「有变化」的那一份摘要。
-                const pets = obj.pets ?? {};
-                // 【11-20 m31853】状态叶子是 `{counter, data}` 信封：明细要读 `data`，
-                // 直接读 `pet.say.text` 永远是 undefined（say 事件永远是空文本、hint 永远是空数组）。
-                const leafData = (leaf: unknown): Record<string, unknown> => {
-                  if (leaf === null || typeof leaf !== 'object') return {};
-                  const box = leaf as { data?: unknown };
-                  const inner = box.data;
-                  if (inner !== null && typeof inner === 'object') return inner as Record<string, unknown>;
-                  return leaf as Record<string, unknown>;
-                };
-                for (const [petId, rawPet] of Object.entries(pets)) {
-                  if (rawPet === null || typeof rawPet !== 'object') continue;
-                  const pet = rawPet as { say?: unknown; hint?: unknown };
-                  const said = leafData(pet.say);
-                  const sayKey = JSON.stringify([said.text ?? '', said.image ?? '', said.duration ?? 0]);
-                  if (lastSay.get(petId) !== sayKey) {
-                    lastSay.set(petId, sayKey);
-                    emit('say', JSON.stringify({ pet: petId, text: said.text ?? '', image: said.image, duration: said.duration }));
-                  }
-                  const hintItems = leafData(pet.hint).items ?? [];
-                  const hintKey = JSON.stringify(hintItems);
-                  if (lastHint.get(petId) !== hintKey) {
-                    lastHint.set(petId, hintKey);
-                    emit('hint', JSON.stringify({ pet: petId, items: hintItems }));
-                  }
-                }
-                const text = JSON.stringify(state.obj);
-                if (text === last) return;
-                last = text;
-                emit('state', text);
-              };
-              const safePush = (why: string): void => {
-                void push().catch((error: unknown) => {
-                  noteBubble(
-                    `sse-push-fail why=${why} ${error instanceof Error ? error.message : String(error)}`,
-                  );
-                });
-              };
-              safePush('open');
-              const tick = setInterval(() => {
-                safePush('tick');
-              }, 1_000);
-              tick.unref?.();
-              const beat = setInterval(() => {
-                if (!res.writableEnded) res.write(': ping\n\n');
-              }, 15_000);
-              beat.unref?.();
-              const stop = (): void => {
-                clearInterval(tick);
-                clearInterval(beat);
-              };
-              req.on('close', stop);
-              res.on('close', stop);
-              res.off('close', onClose);
-              return;
-            }
-            const body = req.method === 'PUT' || req.method === 'POST' ? await readBody(req) : undefined;
-            const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body, abort.signal);
-            res.off('close', onClose);
-            if (result.kind === 'json') sendJson(res, result.status, result.obj, result.headers);
-            else if (result.kind === 'text') sendText(res, result.status, result.body);
-            else if (result.kind === 'none') {
-              /* 调用方已断开：不再写（写了会抛） */
-            } else sendFile(res, result.file, result.contentType); // 非 async：流在 open 后自己 pipe，错误内部收口
-          } catch (e) {
-            res.off('close', onClose);
-            // 连接已断（挂起等待被中止后也可能撞上）→ 不再写，避免二次抛错
-            if (!res.destroyed && !res.writableEnded) {
-              sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
-            }
-          }
-  };
+
+  const petRouteHandler = createPetRouteHandler({
+    prefix: ROUTE_PREFIX,
+    route: (rawUrl, method, body, signal) => handlePetRoute(rawUrl, method, body, signal),
+    noteBubble: (line) => noteBubble(line),
+  });
 
   ctx.effect(
     () => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler: petRouteHandler }),
@@ -7357,88 +4222,23 @@ export function apply(ctx: any): void {
     'dsh-pet: /v1 public route',
   );
 
-  // 工作状态联动：监听 DSH 会话事件 → 聚合"当前活动状态"（WorkStatusStore → 展示快照）。
+  // 工作状态联动：监听 DSH 会话事件 → 聚合「当前活动状态」（判定搬去 ./core/work-status-wire，模块化第 55 步）。
   // 消费的事件：turn/start、user/message（goal 续跑轮判定）、tool/call（update_goal 收尾判定）、
   // tool/result、approval/asked、turn/end、todo/write（只更新任务详情文案，不切档位）。
   // 纯监听不调用模型；有宠物启用 workStatusEnabled 时才被浏览器侧消费（host 侧恒轻量监听）。
+  const workStatusWatcher = createWorkStatusWatcher({
+    has: (id) => workStatus.has(id),
+    setTask: (id, task) => workStatus.setTask(id, task),
+    setState: (id, next, seq) => workStatus.setState(id, next, seq),
+    clear: (id) => workStatus.clear(id),
+    publish: () => publishWorkStatus(),
+    scheduleCleanup: (id) => scheduleTerminalCleanup(id),
+    cancelCleanup: (id) => cancelTerminalCleanup(id),
+  });
+
   ctx.effect(() => {
     const dispose = ctx.on('session/event', (session: unknown, event: unknown) => {
-      const type = (event as { type?: string } | null)?.type;
-      if (!type) return;
-      const sessionId = String(
-        (session as { id?: unknown; header?: { id?: unknown } } | null)?.header?.id ??
-          (session as { id?: unknown } | null)?.id ??
-          'unknown',
-      );
-      if (type === 'todo/write') {
-        // 任务详情文案：只写**该会话**的条目（state/task 同源，不再有全局字段，也就不可能串会话）。
-        // 会话没有活动条目（已空闲/已清理）→ 不动：它不会被展示，写进去只会成为一条"幽灵文案"。
-        // 清单里再无 in_progress/pending 时 currentTaskFromTodo 返回 null，等于把旧文案清掉、
-        // 气泡回落到档位文案（issue #59 缺陷 3：档位文案不该被一条历史记录永久屏蔽）。
-        if (workStatus.has(sessionId)) {
-          workStatus.setTask(
-            sessionId,
-            currentTaskFromTodo(event as { data?: { todos?: Array<{ status?: string; content?: string }> } }),
-          );
-          publishWorkStatus(); // 任务文案变化也要写 S（气泡内容靠它更新）
-        }
-        return;
-      }
-      if (type === 'user/message') {
-        // 目标续跑轮判定：自动轮的消息带 source.kind==='goal'（round>0），该轮属自动续跑，
-        // 其 turn/end completed 只是"本轮完成"，不是整个任务完成
-        const source = (event as { data?: { source?: { kind?: string } } })?.data?.source;
-        if (source?.kind === 'goal') {
-          const flags = turnFlags.get(sessionId) ?? { goalRound: false, closing: null };
-          flags.goalRound = true;
-          turnFlags.set(sessionId, flags);
-        }
-        return; // user/message 不驱动档位动画
-      }
-      if (type === 'turn/start') {
-        turnFlags.set(sessionId, { goalRound: false, closing: null }); // 新一轮：清 turn 级标志
-        // 新一轮也开始新的任务上下文：清掉上一轮留下的任务详情文案（issue #59），否则它会一直挂着。
-        // 代价：goal 续跑这类多轮任务，每轮开头会回落一瞬档位文案，直到本轮（通常在开头几步内）
-        // 再写一次 todo 清单。
-        workStatus.setTask(sessionId, null);
-        publishWorkStatus(); // 清掉上一轮任务文案也要写 S
-      }
-      if (
-        type === 'tool/call' &&
-        String((event as { data?: { name?: unknown } })?.data?.name ?? '') === GOAL_UPDATE_TOOL
-      ) {
-        // update_goal complete/blocked = 本轮是该目标的收尾轮，其 completed 才是真完成
-        const action = goalUpdateAction(String((event as { data?: { arguments?: unknown } })?.data?.arguments ?? ''));
-        if (action) {
-          const flags = turnFlags.get(sessionId) ?? { goalRound: false, closing: null };
-          flags.closing = action;
-          turnFlags.set(sessionId, flags);
-        }
-      }
-      const next = reduceWorkStatus(
-        event as { type?: string; data?: Record<string, unknown> & { reason?: { kind?: string } } },
-        turnFlags.get(sessionId),
-      );
-      if (!next) {
-        // turn/end 的 null（aborted / 未知 kind）＝该会话回合已结束：清掉会话状态，让展示回到空闲或
-        // 落到其他活跃会话，防止回合被打断后永久卡在上一档；其他事件的 null 是"不关心"，忽略。
-        if (type === 'turn/end') {
-          turnFlags.delete(sessionId);
-          cancelTerminalCleanup(sessionId); // 条目都要清了，别留一个到点后无事可做的定时器
-          workStatus.clear(sessionId); // 条目连同任务详情文案一起消失（clear 内部会重算展示）
-          publishWorkStatus(); // 回合被打断 → 回到空闲：前端据此收起常驻气泡
-        }
-        return;
-      }
-      const seq = Number((event as { seq?: unknown }).seq ?? 0);
-      // 同会话同状态不重复更新（防刷屏）；不同状态才改写并重算展示
-      if (!workStatus.setState(sessionId, next, seq)) return;
-      publishWorkStatus(); // 档位变了 → 写 S（前端据此切动画 + 气泡）
-      // 终态只展示短暂窗口后自动清理：陈旧完成态不再浮上来（Bug 3 的一环，顺带缓解 Bug 2 残留）。
-      // 回到非终态则取消那次待执行的清理——否则它到点时会话已非终态，既不清也不重排，
-      // 条目（连同旧任务文案）就永久留下了。
-      if (next === 'success' || next === 'error') scheduleTerminalCleanup(sessionId);
-      else cancelTerminalCleanup(sessionId);
+      workStatusWatcher.handle(session, event);
     });
     return () => {
       dispose();
@@ -7575,7 +4375,13 @@ export function apply(ctx: any): void {
             whisperPeriodSec(found.conf),
             { hasLocalPool },
           );
-          if (!schedule.enabled) continue;
+          // 关着的时候也按配置周期排下一拍（以前一律落回 300 秒）：哥哥点开「碎碎念」之后
+          // 最多要等 5 分钟才可能出声，他等了 95 秒什么都没看到，报成「开了不出句」。
+          // 夹在 15–60 秒之间：空转只是读一次带 mtime 缓存的配置，很便宜。
+          if (!schedule.enabled) {
+            min = Math.min(min, Math.max(15, Math.min(60, schedule.periodSec)));
+            continue;
+          }
           const sec = schedule.periodSec;
           min = Math.min(min, sec);
           if (now - (lastWhisperAt.get(petId) ?? 0) < sec * 1000) continue;
@@ -7587,7 +4393,14 @@ export function apply(ctx: any): void {
           if (lock.locked(petId)) continue;
           lastWhisperAt.set(petId, now);
           // 不 await：生成要几秒，别把调度拍拖住（每只宠物独立生成，互不阻塞）
-          void publishWhisper(petId).catch(() => {});
+          // 跳过/失败都要留一行：查「碎碎念不出句」时这里一个字都没有，只能靠猜（11-27 补）
+          void publishWhisper(petId)
+            .then((said) => {
+              if (!said.ok) noteLog('mind.log', 'whisper', `跳过（${said.reason}）${said.message ?? ''}`);
+            })
+            .catch((error: unknown) => {
+              noteLog('mind.log', 'whisper', `失败：${error instanceof Error ? error.message : String(error)}`);
+            });
         }
         if (Number.isFinite(min)) next = min;
       } catch {
@@ -7696,18 +4509,24 @@ export function apply(ctx: any): void {
   // 随插件生命周期清理：桌面 Helper 回收（异步下载完成后不再拉起）+ **结束所有挂起的等待**
   // （回执的与 /state 长轮询的都不结束的话，插件重载会留下一批悬挂的响应，各自要等到超时才收尾）
   ctx.effect(() => () => {
-    disposed = true;
+    helperLauncher.dispose('dsh-host-stop');
     // 工作状态的补写定时器：卸载后它到点已经没有意义（叶子连同长轮询一起收尾），清掉免得挂着
     if (workFlushTimer !== null) {
       clearTimeout(workFlushTimer);
       workFlushTimer = null;
     }
+    // 功能自己的 timer / listener / 子进程先收；再收业务核心的等待者。
+    features.disposeAll();
+    // 看护先停（它持有 sensor 的 owner；停掉后 sensor.dispose 才不会在 30 秒后
+    // 又去碰已经拆掉的菜单/取景轮询）
+    watch?.stop();
+    // 传感器的采样流也是子进程：卸载时一起收，别留下孤儿 ffmpeg
+    senseSensor.dispose();
     // 占用锁：卸载时把锁全撤掉并写一次叶子——不写的话渲染端要等 TTL 到点才解除静止
     // （写叶子必须在 state.cancelAll() **之前**：那之后挂起的等待者已经收尾了）。
     lock.releaseAll();
     playback.cancelAll();
     state.cancelAll();
-    stopHelper('dsh-host-stop');
   });
 
   // 路由就绪后拉起桌面 Helper（Electron 缺失时仅告警，不影响 DSH 与浏览器 overlay）
@@ -7716,90 +4535,4 @@ export function apply(ctx: any): void {
   // 再落一份碎碎念池：装完第一次启动就有句子可抽，不用等用户点「打开池子」才生成。
   seedWhisperPool();
   startHelper();
-}
-
-/**
- * 把模型吐出来的摘要切成「最多两句、每句 ≤ maxChars」。
- * 先按句末标点切；单句超长就在逗号处断（断不动才硬切），保证气泡不会被撑爆。
- */
-// ---- 摘要缓存：10 分钟内同一段原文直接复用（最多 64 条，超出淘汰最久未用的）
-const SUMMARY_CACHE_TTL_MS = 10 * 60_000;
-const SUMMARY_CACHE_MAX = 64;
-const summaryCache = new Map<string, { at: number; sentences: string[] }>();
-
-function summaryCacheRead(key: string): string[] | undefined {
-  const hit = summaryCache.get(key);
-  if (!hit) return undefined;
-  if (Date.now() - hit.at > SUMMARY_CACHE_TTL_MS) {
-    summaryCache.delete(key);
-    return undefined;
-  }
-  // 命中即刷新位置：Map 的迭代顺序就是最近使用顺序，删了重插就挪到队尾。
-  summaryCache.delete(key);
-  summaryCache.set(key, hit);
-  return hit.sentences;
-}
-
-function summaryCacheWrite(key: string, sentences: string[]): void {
-  summaryCache.delete(key);
-  summaryCache.set(key, { at: Date.now(), sentences });
-  while (summaryCache.size > SUMMARY_CACHE_MAX) {
-    const oldest = summaryCache.keys().next();
-    if (oldest.done) break;
-    summaryCache.delete(oldest.value);
-  }
-}
-
-function splitSummary(raw: string, maxChars: number): string[] {
-  const cleaned = String(raw ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[*_`#>]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/^["“”'‘’]+|["“”'‘’]+$/g, '')
-    .trim();
-  if (cleaned === '') return [];
-  const queue = cleaned
-    .split(/(?<=[。！？!?；;])/u)
-    .map((s) => s.trim())
-    .filter((s) => s !== '');
-  const out: string[] = [];
-  for (const seg of queue) {
-    if (out.length >= 2) break;
-    let rest = seg.replace(/[。！？!?；;]+$/u, '').trim();
-    while (rest.length > maxChars && out.length < 2) {
-      const comma = Math.max(rest.lastIndexOf('，'), rest.lastIndexOf('、'), rest.lastIndexOf(','));
-      const at = comma >= Math.max(8, Math.floor(maxChars * 0.4)) ? comma : maxChars;
-      const head = rest.slice(0, at).trim();
-      if (head !== '') out.push(head);
-      rest = rest.slice(at + 1).trim();
-    }
-    if (rest !== '' && out.length < 2) out.push(rest);
-  }
-  // 哥哥 11-01：「没有正常压缩」——原来每句都剥掉句末标点，join('') 之后是「A句B句」连成一片。
-  // 摘要器本来就该是一句一句的，这里补回句号（最后一句也补），念出来才有停顿。
-  return out
-    .slice(0, 2)
-    .map((s) => (/[。！？!?…]$/u.test(s) ? s : `${s}。`));
-}
-
-/**
- * 念之前的「剪句子」：超过 maxChars 就在**句末标点**处断，实在没有标点才硬切。
- * /say-loud 用——哥哥 11-01：「原版输出不要直接发给语音」，语音只吃短句。
- */
-function clipForVoice(raw: string, maxChars: number): string {
-  const text = String(raw ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (text.length <= maxChars) return text;
-  const head = text.slice(0, maxChars);
-  const cut = Math.max(
-    head.lastIndexOf('。'),
-    head.lastIndexOf('！'),
-    head.lastIndexOf('？'),
-    head.lastIndexOf('；'),
-    head.lastIndexOf('，'),
-  );
-  if (cut >= Math.floor(maxChars * 0.4)) return head.slice(0, cut + 1).trim();
-  return head.trim() + '…';
 }

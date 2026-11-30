@@ -78,7 +78,8 @@ describe('换卷式上下文（落盘）', () => {
     // 后台补完，落到同一个卷。
     // 别用「睡 30ms」硬等：全量跑几百个文件时机器很忙，后台摘要晚 100ms 就红
     // （2026-11-20 实测：单跑必过、全量偶发失败）。改成轮询到 2 秒，稳。
-    const deadline = Date.now() + 2_000;
+    // 2 秒在忙机器上不够（2026-11-26 全量跑时实测偶发红）：放宽到 5 秒，仍是轮询不是硬睡。
+    const deadline = Date.now() + 5_000;
     let fresh: { summaryFrom?: string; turns: unknown[] } = { turns: [] };
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10));

@@ -24,6 +24,9 @@
  *   - `MediaPlayer.Open` 是异步的，`NaturalDuration` 要等一下才有值；先 `Play()` 再问时长，
  *     但不能早于追问就退出——daemon 主循环一直活着，退出只在 QUIT。
  *   - `$mp` 必须一直活着；`Close()` 之后再 `Open` 同一个实例会抛，所以要重开就新建。
+ *   - 【11-27 汐儿 m08815】切默认输出设备后 WPF 会继续往**旧端点**推：进程活着、日志全绿、就是没声音。
+ *     所以 daemon 每句开播前读一次系统默认渲染端点 id（COM，约 1 毫秒），变了就重建 `MediaPlayer`。
+ *     这段 C# 编译失败只关掉「设备检测」这一条，PLAY 照旧——宁可回到老毛病，也不许整条嗓子起不来。
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -54,8 +57,8 @@ export interface VoicePlayResult {
 export interface VoicePlayer {
   /** 常驻进程是否已经就绪（没就绪就去用 ffplay） */
   readonly ready: boolean;
-  /** 播一段音频；resolve 时已经播完或被淡出打断 */
-  play(file: string, volume: number, onStart?: () => void): Promise<VoicePlayResult>;
+  /** 播一段音频；expectedMs 是宿主测出的音频时长，daemon 用它收尾；resolve 时已经播完或被淡出打断 */
+  play(file: string, volume: number, expectedMs: number, onStart?: () => void): Promise<VoicePlayResult>;
   /** 预热：现在就把常驻进程拉起来（开机调一次，第一句就不用等 PowerShell 启动） */
   warm(): void;
   /** 淡出：写 STOP，250 毫秒内收干净（不发 QUIT，进程留着下次用） */
@@ -74,6 +77,52 @@ export function daemonScript(dir: string): string {
     '$ProgressPreference = "SilentlyContinue"',
     'Add-Type -AssemblyName PresentationCore',
     '$mp = New-Object System.Windows.Media.MediaPlayer',
+    // 【11-27 汐儿 m08815】默认渲染端点探测：C# 走 CoreAudio 的 IMMDeviceEnumerator（不用 WinRT，PowerShell 5 直接可编）。
+    "$devSource = @'",
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    '',
+    'public static class FishAudioDevice',
+    '{',
+    '    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]',
+    '    private class MMDeviceEnumeratorComObject { }',
+    '',
+    '    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]',
+    '    private interface IMMDeviceEnumerator',
+    '    {',
+    '        int NotImpl1();',
+    '        int GetDefaultAudioEndpoint(int dataFlow, int role, out IntPtr device);',
+    '    }',
+    '',
+    '    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]',
+    '    private interface IMMDevice',
+    '    {',
+    '        int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);',
+    '        int OpenPropertyStore(int access, out IntPtr properties);',
+    '        int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);',
+    '    }',
+    '',
+    '    public static string DefaultRender()',
+    '    {',
+    '        try',
+    '        {',
+    '            var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());',
+    '            IntPtr ptr;',
+    '            if (enumerator.GetDefaultAudioEndpoint(0, 0, out ptr) != 0) return "";',
+    '            var device = (IMMDevice)Marshal.GetObjectForIUnknown(ptr);',
+    '            Marshal.Release(ptr);',
+    '            string id;',
+    '            device.GetId(out id);',
+    '            Marshal.ReleaseComObject(device);',
+    '            return id ?? "";',
+    '        }',
+    '        catch { return ""; }',
+    '    }',
+    '}',
+    "'@",
+    '$devOk = $false',
+    'try { Add-Type -TypeDefinition $devSource -Language CSharp | Out-Null; $devOk = $true } catch { }',
+    "$lastDev = ''",
     `$cmd = ${cmdFile}`,
     `$silent = ${q(join(dir, 'silent.wav'))}`,
     `$state = ${stateFile}`,
@@ -89,7 +138,7 @@ export function daemonScript(dir: string): string {
     "[IO.File]::WriteAllText($state, 'READY')",
     '$silentOk = Test-Path -LiteralPath $silent',
     '$lastAt = [Environment]::TickCount',
-    '$warmGapMs = 30000',
+    '$warmGapMs = 5000',
     'while ($true) {',
     "  $text = ''",
     '  if (Test-Path -LiteralPath $cmd) { try { $text = [IO.File]::ReadAllText($cmd) } catch { } }',
@@ -97,8 +146,19 @@ export function daemonScript(dir: string): string {
     '    $last = $text',
     "    $parts = $text.Split('|')",
     "    if ($parts[0] -eq 'PLAY') {",
+    // 【11-27 汐儿 m08815】每句开播前比一次默认输出设备：变了就重建播放器（旧实例 Close 后不能再 Open）。
+    '      if ($devOk) {',
+    "        $dev = ''",
+    '        try { $dev = [FishAudioDevice]::DefaultRender() } catch { }',
+    "        if ($dev -ne '' -and $lastDev -ne '' -and $dev -ne $lastDev) {",
+    '          try { if ($playing) { $mp.Stop() }; $mp.Close() } catch { }',
+    '          $mp = New-Object System.Windows.Media.MediaPlayer',
+    '          $playing = $false',
+    '        }',
+    "        if ($dev -ne '') { $lastDev = $dev }",
+    '      }',
     '      if ($playing) { $mp.Stop() }',
-    // 空闲太久先放 150 毫秒静音把音频端点叫醒（哥哥 11-20「只有别的软件出声时才发音」）
+    // 空闲超过 5 秒就先放 150 毫秒静音把音频端点叫醒；30 秒门槛太高，停顿后的下一句会没声
     '      if ($silentOk -and ([Environment]::TickCount - $lastAt) -gt $warmGapMs) {',
     '        try { $mp.Open([uri]$silent); $mp.Volume = 0.02; $mp.Play(); & $pump; Start-Sleep -Milliseconds 150 } catch { }',
     '      }',
@@ -108,9 +168,13 @@ export function daemonScript(dir: string): string {
     '        $mp.Play()',
     '        $playing = $true',
     '        $current = $parts[3]',
-    '        $ms = 4000',
-    '        for ($i = 0; $i -lt 40 -and -not $mp.NaturalDuration.HasTimeSpan; $i++) { Start-Sleep -Milliseconds 25 }',
-    '        if ($mp.NaturalDuration.HasTimeSpan) { $ms = [int]$mp.NaturalDuration.TimeSpan.TotalMilliseconds }',
+    '        $ms = 0',
+    '        if ($parts.Length -ge 5) { try { $ms = [int]$parts[4] } catch { $ms = 0 } }',
+    '        if ($ms -le 0) {',
+    '          $ms = 4000',
+    '          for ($i = 0; $i -lt 40 -and -not $mp.NaturalDuration.HasTimeSpan; $i++) { Start-Sleep -Milliseconds 25 }',
+    '          if ($mp.NaturalDuration.HasTimeSpan) { $ms = [int]$mp.NaturalDuration.TimeSpan.TotalMilliseconds }',
+    '        }',
     '        $endAt = [Environment]::TickCount + $ms',
     "        [IO.File]::WriteAllText($state, 'PLAYING|' + $parts[3])",
     '        $lastAt = [Environment]::TickCount + $ms',
@@ -168,10 +232,15 @@ export function silentWav(ms = 150): Buffer {
   return buf;
 }
 
-/** 把一段音频塞进命令文件：`PLAY|路径|音量|序号`（序号变 = 内容变 = daemon 会重播同一句）。 */
-export function playCommand(file: string, volume: number, token: string): string {
+/**
+ * 把一段音频塞进命令文件：`PLAY|路径|音量|序号|时长ms`。
+ * 序号变 = 内容变 = daemon 会重播同一句；时长由宿主测出，daemon 不再猜 NaturalDuration
+ * （11-30 第一句被 silent.wav 的短时长带偏，715ms 就收尾）。
+ */
+export function playCommand(file: string, volume: number, token: string, expectedMs: number): string {
   const safe = Math.min(100, Math.max(0, Number.isFinite(volume) ? volume : 100)) / 100;
-  return `PLAY|${file}|${safe.toFixed(2)}|${token}`;
+  const ms = Number.isFinite(expectedMs) && expectedMs > 0 ? Math.round(expectedMs) : 0;
+  return `PLAY|${file}|${safe.toFixed(2)}|${token}|${ms}`;
 }
 
 const DEFAULT_DIR_NAME = 'dsh-pet-voice';
@@ -298,7 +367,7 @@ export function createVoicePlayer(options: VoicePlayerOptions = {}): VoicePlayer
     get ready() {
       return ready && child !== null;
     },
-    play(file: string, volume: number, onStart?: () => void): Promise<VoicePlayResult> {
+    play(file: string, volume: number, expectedMs: number, onStart?: () => void): Promise<VoicePlayResult> {
       if (disposed || file === '') return Promise.resolve({ ok: false, startedAtMs: 0, endedAtMs: 0, faded: false });
       if (!ready) start();
       if (!ready || child === null) {
@@ -309,7 +378,7 @@ export function createVoicePlayer(options: VoicePlayerOptions = {}): VoicePlayer
       const wantPlay = `PLAYING|${token}`;
       const wantDone = `DONE|${token}`;
       const wantFail = `FAILED|${token}`;
-      writeCmd(playCommand(file, volume, token));
+      writeCmd(playCommand(file, volume, token, expectedMs));
       const t0 = Date.now();
       return new Promise<VoicePlayResult>((resolve) => {
         let startedAtMs = 0;

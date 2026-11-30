@@ -158,20 +158,101 @@ export interface CapturePngOptions extends RunOptions {
   width?: number;
 }
 
+/**
+ * 【11-26 03:0x 真机撞到】ddagrab 会「卡死」：显示器进入睡眠 / DWM 换过图形设备之后，
+ * 它一直等不到新帧，ffmpeg 不报错也不退，只能靠 15 秒超时掐死——于是「看一眼」直接失败，
+ * 而同一时刻 gdigrab 还能抓到图（实测 gdi rc=0、ddagrab rc=124）。
+ * 这不是配置错，是抓屏引擎的脾气，所以这里只做一件事：**ddagrab 卡住就退回 gdigrab 再抓一次**。
+ * gdigrab 偶尔会拿到旧块（见 capture-source.ts 文件头），但「有点旧」比「一眼看直接失败」强。
+ */
+export const captureStats = {
+  gdiFallbacks: 0,
+  /** 上一次 ddagrab 那一抓等了多久才认输（毫秒，0 = 没试过）——诊断「第一眼为什么慢」用 */
+  lastDdaMs: 0,
+};
+
+/**
+ * 【为什么还要记一笔】ddagrab 卡死时那一抓是死等 15 秒才超时的——每抓一张都白等 15 秒，
+ * 一眼看、陪伴就全变成「慢半拍」。所以卡过一次就记下来，**接下来 5 分钟直接走 gdigrab**，
+ * 等显示器醒过来（窗口过期）再给它一次机会，省得一直用旧的 gdigrab。
+ */
+const DDA_STALL_WINDOW_MS = 5 * 60_000;
+
+/**
+ * 【哥哥 11-26 m03145 定】ddagrab 的**第一次尝试**只等 4 秒。
+ * 原来一次卡死要白等满 15 秒（CAPTURE_TIMEOUT_MS），而 gdigrab 抓同一张只要 0.3 秒；
+ * 4 秒足够它正常抓一帧（正常帧 0.3~1 秒就出来了），卡住就立刻换 gdigrab——
+ * 加上下面 5 分钟的「别再试它」，最坏情况也只有「重启进程后的第一眼多等 4 秒」。
+ */
+export const DDA_TRY_TIMEOUT_MS = 4_000;
+let ddaStalledAt = 0;
+
+/** 还在「ddagrab 刚卡过」的窗口里吗（窗口内不走 ddagrab） */
+export function ddagrabStalled(now = Date.now()): boolean {
+  return ddaStalledAt !== 0 && now - ddaStalledAt < DDA_STALL_WINDOW_MS;
+}
+
+/** 记下 ddagrab 卡了一次（窗口从现在起算） */
+export function noteDdagrabStall(now = Date.now()): void {
+  ddaStalledAt = now;
+}
+
+/** 清掉记录（测试用） */
+export function resetDdagrabStall(): void {
+  ddaStalledAt = 0;
+}
+
+/** 这次该不该用 ddagrab：这份 ffmpeg 支持它，并且它最近没卡过 */
+function useDda(bin: string): boolean {
+  return hasDdagrab(bin) && !ddagrabStalled();
+}
+
+/** 这条错误像不像「ddagrab 抓不到帧」（而不是参数写错） */
+export function isDdaStall(message: string): boolean {
+  return /ffmpeg 超时|No such filter: 'ddagrab'|ddagrab/iu.test(message);
+}
+
+export interface GdiFallbackParts<T = Buffer> {
+  /** 这份 ffmpeg 支持 ddagrab 吗（不支持就没什么可退的） */
+  usesDda: boolean;
+  /** 抓一次；useDda 决定用 ddagrab 还是 gdigrab 那套参数，timeoutMs 缺省按 options */
+  run(useDda: boolean, timeoutMs?: number): Promise<T>;
+}
+
+/** 先按 ddagrab 抓；卡住/没有这个滤镜就换 gdigrab 再抓一次（只退一次，别死循环） */
+export async function withGdiFallback<T>(parts: GdiFallbackParts<T>): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    // 走 ddagrab 时只给短超时（卡住就快点退），走 gdigrab 用调用方自己的超时
+    return await parts.run(parts.usesDda, parts.usesDda ? DDA_TRY_TIMEOUT_MS : undefined);
+  } catch (error) {
+    if (parts.usesDda) captureStats.lastDdaMs = Date.now() - startedAt;
+    const message = error instanceof Error ? error.message : String(error);
+    if (!parts.usesDda || !isDdaStall(message)) throw error;
+    captureStats.gdiFallbacks += 1;
+    noteDdagrabStall();
+    return parts.run(false);
+  }
+}
+
 /** 整屏一张 PNG（按宽度等比缩放，不拉伸）。 */
 export function capturePng(options: CapturePngOptions = {}): Promise<Buffer> {
   const width = Math.max(160, Math.round(options.width ?? STILL_WIDTH));
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
-  return runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`scale=${width}:-1,format=rgb24`, dda),
-      '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
-    ],
-    { ...options, ffmpegPath: bin },
-  );
+  const dda = useDda(bin);
+  return withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`scale=${width}:-1,format=rgb24`, useDda),
+          '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+        ],
+        { ...options, ffmpegPath: bin, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
 }
 
 export interface CaptureJpegOptions extends RunOptions {
@@ -179,26 +260,37 @@ export interface CaptureJpegOptions extends RunOptions {
   width?: number;
   /** JPEG 质量，缺省 STILL_QUALITY */
   quality?: number;
+  /**
+   * 追加在缩放之后、format 之前的滤镜（例如裁窗口：crop=...）。
+   * 放在同一趟 ffmpeg 里做，避免「先整图 JPEG 再裁」的二次编码掉清晰度。
+   */
+  filter?: string;
 }
 
 /** 整屏一张 JPEG（送识图：体积小五倍，字照样认得清）。 */
 export function captureJpeg(options: CaptureJpegOptions = {}): Promise<Buffer> {
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
+  const dda = useDda(bin);
   const quality = Math.min(31, Math.max(2, Math.round(options.quality ?? STILL_QUALITY)));
   const scale =
     options.width === undefined
       ? stillScaleExpression()
       : `scale='trunc(${Math.max(160, Math.round(options.width))}/2)*2':-2`;
-  return runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`${scale},format=yuvj420p`, dda),
-      '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', String(quality), 'pipe:1',
-    ],
-    { ...options, ffmpegPath: bin },
-  );
+  const extra = options.filter?.trim() ?? '';
+  const chain = extra === '' ? scale : `${scale},${extra}`;
+  return withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`${chain},format=yuvj420p`, useDda),
+          '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', String(quality), 'pipe:1',
+        ],
+        { ...options, ffmpegPath: bin, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
 }
 
 /** 同上，但 250ms 内的同参数请求合并成一次（省一次抓屏）。 */
@@ -218,7 +310,7 @@ export function capturePngShared(options: CapturePngOptions = {}): Promise<Buffe
 let pendingJpeg: { key: string; at: number; promise: Promise<Buffer> } | null = null;
 
 export function captureJpegShared(options: CaptureJpegOptions = {}): Promise<Buffer> {
-  const key = `${options.ffmpegPath?.trim() ?? ''}|${Math.round(options.width ?? 0)}|${options.quality ?? STILL_QUALITY}`;
+  const key = `${options.ffmpegPath?.trim() ?? ''}|${Math.round(options.width ?? 0)}|${options.quality ?? STILL_QUALITY}|${options.filter?.trim() ?? ''}`;
   const now = Date.now();
   if (pendingJpeg !== null && pendingJpeg.key === key && now - pendingJpeg.at < 250) return pendingJpeg.promise;
   const promise = captureJpeg(options).finally(() => {
@@ -240,16 +332,20 @@ export async function captureGray(options: CaptureGrayOptions): Promise<number> 
   const width = Math.max(8, Math.round(options.width ?? 64));
   const height = Math.max(8, Math.round(options.height ?? 36));
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
-  const out = await runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`scale=${width}:${height},format=gray`, dda),
-      '-f', 'rawvideo', '-y', options.file,
-    ],
-    { ...options, ffmpegPath: bin, expectStdout: false },
-  );
+  const dda = useDda(bin);
+  const out = await withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`scale=${width}:${height},format=gray`, useDda),
+          '-f', 'rawvideo', '-y', options.file,
+        ],
+        { ...options, ffmpegPath: bin, expectStdout: false, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
   return out.length === 0 ? statSync(options.file).size : out.byteLength;
 }
 
@@ -266,17 +362,21 @@ export async function captureJpegFile(options: CaptureJpegOptions & { file: stri
       ? stillScaleExpression()
       : `scale='trunc(${Math.max(160, Math.round(options.width))}/2)*2':-2`;
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
-  const out = await runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`${scale},format=yuvj420p`, dda),
-      '-q:v', String(quality),
-      '-y', options.file,
-    ],
-    { ...options, ffmpegPath: bin, expectStdout: false },
-  );
+  const dda = useDda(bin);
+  const out = await withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`${scale},format=yuvj420p`, useDda),
+          '-q:v', String(quality),
+          '-y', options.file,
+        ],
+        { ...options, ffmpegPath: bin, expectStdout: false, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
   return out.length === 0 ? statSync(options.file).size : out.byteLength;
 }
 
@@ -285,31 +385,39 @@ export async function captureGrayBytes(options: RunOptions & { width?: number; h
   const width = Math.max(8, Math.round(options.width ?? 64));
   const height = Math.max(8, Math.round(options.height ?? 36));
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
-  return runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`scale=${width}:${height},format=gray`, dda),
-      '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
-    ],
-    { ...options, ffmpegPath: bin },
-  );
+  const dda = useDda(bin);
+  return withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`scale=${width}:${height},format=gray`, useDda),
+          '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
+        ],
+        { ...options, ffmpegPath: bin, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
 }
 
 /** 整屏 PNG 直接写文件（Alt+G 那张能点开看的图）。 */
 export async function capturePngFile(options: CapturePngOptions & { file: string }): Promise<number> {
   const width = Math.max(160, Math.round(options.width ?? 960));
   const bin = options.ffmpegPath?.trim() || resolvedFfmpeg();
-  const dda = hasDdagrab(bin);
-  const out = await runFfmpeg(
-    [
-      '-hide_banner', '-loglevel', 'error',
-      ...ddaInput(undefined, dda), '-frames:v', '1',
-      '-vf', ddaVf(`scale=${width}:-1`, dda),
-      '-y', options.file,
-    ],
-    { ...options, ffmpegPath: bin, expectStdout: false },
-  );
+  const dda = useDda(bin);
+  const out = await withGdiFallback({
+    usesDda: dda,
+    run: (useDda, timeoutMs) =>
+      runFfmpeg(
+        [
+          '-hide_banner', '-loglevel', 'error',
+          ...ddaInput(undefined, useDda), '-frames:v', '1',
+          '-vf', ddaVf(`scale=${width}:-1`, useDda),
+          '-y', options.file,
+        ],
+        { ...options, ffmpegPath: bin, expectStdout: false, timeoutMs: timeoutMs ?? options.timeoutMs },
+      ),
+  });
   return out.length === 0 ? statSync(options.file).size : out.byteLength;
 }

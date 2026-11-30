@@ -12,11 +12,12 @@ import { fileURLToPath } from 'node:url';
 
 const readSource = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const host = readSource('./index.ts');
+// 第 24 步：菜单动作分发搬去 menu/actions.ts；第 53 步：拼标签 / 注册的接线搬去 menu/refresh.ts。三边合起来看
+const host = readSource('./index.ts') + readSource('./menu/actions.ts') + readSource('./menu/refresh.ts');
 const menu = readSource('./pet-menu.ts');
 
 test('refreshPetMenu 必须把 searchEnabled 传给菜单', () => {
-  assert.ok(/searchEnabled: searchEnabled\(\),/u.test(host), 'refreshPetMenu 里要 searchEnabled: searchEnabled()');
+  assert.ok(/searchEnabled: \(\) => searchEnabled\(\),/u.test(host), 'refreshPetMenu 里要 searchEnabled: () => searchEnabled()');
 });
 
 test('联网查标签读的是 state.searchEnabled（false 才显示关）', () => {

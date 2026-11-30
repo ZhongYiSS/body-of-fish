@@ -13,7 +13,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const indexSrc = readFileSync(join(here, '..', 'index.ts'), 'utf8');
+// /model 那条已经搬去 ../routes/config.ts（模块化第 11 步），网关契约两侧一起读
+const indexSrc =
+  readFileSync(join(here, '..', 'index.ts'), 'utf8') + readFileSync(join(here, '..', 'routes', 'config.ts'), 'utf8');
 const coreSrc = readFileSync(join(here, '..', 'core', 'model-config.ts'), 'utf8');
 
 describe('AI 设置补全的唯一入口', () => {
@@ -29,11 +31,22 @@ describe('AI 设置补全的唯一入口', () => {
   });
 
   test('/summarize 也走同一个口（原来手补地址和 key，模型名留空就报「还没填模型名」）', () => {
-    assert.match(indexSrc, /const summarizeConfig = fillRemoteBackends\(parseModelConfig\(found\.conf\.model\), standaloneConn\(\)\);/u);
+    // 第 13 步起 /summarize 的实现在 ./summarize，配置由宿主接线时补全
+    assert.match(
+      indexSrc,
+      /return found === undefined \? undefined : fillRemoteBackends\(parseModelConfig\(found\.conf\.model\), standaloneConn\(\)\);/u,
+    );
   });
 
-  test('四处自己 parse 的网关都补过（servicesProvider / 旁听吐槽 / services 试一下）', () => {
-    assert.equal(indexSrc.match(/const modelConfig = fillCloudBackend\(parseModelConfig\(conf\.model\)\);/gu)?.length, 3);
+  test('自己 parse 的网关都补过（servicesProvider / 旁听吐槽）', () => {
+    // 第 12 步起 /services/* 也走 servicesProvider（不再自己 parse 一次），所以是 2 处，不是 3 处
+    assert.equal(indexSrc.match(/const modelConfig = fillCloudBackend\(parseModelConfig\(conf\.model\)\);/gu)?.length, 2);
     assert.match(indexSrc, /const config = fillCloudBackend\(parseModelConfig\(found\?\.conf\.model\)\);/u);
+  });
+
+  test('对外服务五条不再自己造网关：走宿主的 servicesProvider', () => {
+    const servicesSrc = readFileSync(join(here, '..', 'routes', 'services.ts'), 'utf8');
+    assert.equal(/createModelGateway/.test(servicesSrc), false);
+    assert.match(indexSrc, /services: \(petId\) => servicesProvider\(petId\),/u);
   });
 });

@@ -75,6 +75,8 @@ const CUT_MIN_GAP = 0.4;
 const SETTLE_FRAMES = 4;
 const SETTLE_MAX = 6;
 const NOISE_MIN = 1;
+/** 开跑多久先交第一张（11-27 m07979：以前要等 floorSec=180 秒，等于「打开了没反应」） */
+export const WATCH_FIRST_SHOT_SEC = 20;
 /** 轻变化每帧的参考分（面积刻度），只给积分用 */
 const INTEGRAL_LIGHT = 5;
 
@@ -133,9 +135,9 @@ interface PaceProfile {
  * 真变化（切窗口/切视频/换场景）还是立刻出——那才是插话的契机。
  */
 export const WATCH_PACES: Readonly<Record<WatchPace, PaceProfile>> = {
-  calm: { minGapSec: 30, integralSec: 8, floorSec: 180 },
-  normal: { minGapSec: 15, integralSec: 4, floorSec: 90 },
-  dense: { minGapSec: 8, integralSec: 2, floorSec: 60 },
+  calm: { minGapSec: 30, integralSec: 8, floorSec: 60 },
+  normal: { minGapSec: 15, integralSec: 4, floorSec: 45 },
+  dense: { minGapSec: 8, integralSec: 2, floorSec: 30 },
 };
 
 /** 一档节奏的三个数（设置页可改） */
@@ -230,7 +232,7 @@ export const PACE_LABELS: Readonly<Record<WatchPace, string>> = {
 /** 一张图交出去时附带的信息（识图提示词要用时间顺序，日志要用它排查） */
 export interface WatchSheetMeta {
   /** 为什么出这一张：切点 / 积分 / 兜底 */
-  readonly reason: 'cut' | 'mark' | 'floor';
+  readonly reason: 'cut' | 'mark' | 'floor' | 'first';
   /**
    * 这一张长什么样（哥哥 11-10 m17986 拍板分两类）：
    *   · `single` = 单帧整屏 —— 画面变化小，说话只需要「现在是什么」；
@@ -482,6 +484,45 @@ export function stillStopDecision(
 }
 
 /**
+ * 该不该因为「太久没动静」自己停（纯函数，onFrame 每帧都会问）。
+ *
+ * 【汐儿 · 11-27】为什么单独抽出来：这个判定以前直接写在 onFrame 里，而真正坑人的是它的**输入**
+ * ——`lastDeliverAt` 是跨趟的闭包状态。上一次陪伴留下的旧时刻会让第一帧就判成超时，「一打开就关」。
+ * 抽成纯函数以后：语义能单测（有交付账看交付时刻 / 没账看开跑时刻），复位则搬进 start()。
+ * 返回 'idle' = 太久没交付，'never' = 开跑到超时一张都没交付，null = 继续陪。
+ */
+export function idleStopReason(
+  lastDeliverAt: number | null,
+  startedAt: number,
+  now: number,
+  idleStopSec: number,
+): 'idle' | 'never' | null {
+  if (lastDeliverAt !== null) {
+    return (now - lastDeliverAt) / 1000 > idleStopSec ? 'idle' : null;
+  }
+  return (now - startedAt) / 1000 > idleStopSec ? 'never' : null;
+}
+
+/**
+ * 「累计变化够了」这条路该不该现在出图（纯函数）。
+ *
+ * 【汐儿 · 11-27】以前这里只看 `acc >= need`，不看档位的最短间隔——屏幕一直在动时
+ * 每 4 秒就能出一张，「轻（最多 2 张/分）」名存实亡，哥哥听到的就是她不停地说话。
+ * 现在和 floor 那条一样受 `minGapSec` 管：累积到够也不立刻发，等过了间隔再发。
+ * 注意 `now` 是「开跑后多少秒」，`lastMarkAt` 同单位。
+ */
+export function markDue(
+  acc: number,
+  need: number,
+  now: number,
+  lastMarkAt: number,
+  minGapSec: number,
+): boolean {
+  if (acc < need) return false;
+  return now - lastMarkAt >= minGapSec;
+}
+
+/**
  * 面积平均缩图：每个目标像素取源图里对应那块矩形的平均值。
  * 抓屏 1536×960 → 单格 768×480 是整数 2×2（最便宜）；突变那张 640×400 是 2.4×2.4，也就几毫秒。
  * 【为什么不用最近邻】字会被吃掉笔画；面积平均在缩小的时候基本等于抗锯齿。
@@ -608,6 +649,8 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
   let frameCount = 0;
   let startedAt = 0;
   let lastScoreSeen = 0;
+  /** 心跳里记的「最近一分钟最高分」，用来看画面到底动没动 */
+  let peakScore = 0;
   /** 最近一次「画面真的变了」的时刻（ms）；连续 too long 没变就自己停 */
   let lastChangeAt = 0;
 
@@ -618,7 +661,8 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
   const hsvBuf = new Float32Array(SCAN_W * SCAN_H * 3);
   const hsvPrev = new Float32Array(SCAN_W * SCAN_H * 3);
 
-  function stop(): void {
+  function stop(reason = '外部'): void {
+    if (running || wantRun || child) log(`[watch] 停止（${reason}）`);
     generation += 1;
     wantRun = false;
     clearRestart();
@@ -637,6 +681,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
     settle = null;
     lastChangeAt = 0;
     lastFrame = null;
+    peakScore = 0;
   }
 
   /** gdigrab 的抓取参数：永远整屏（见文件头 11-10 的说明，跟窗口那条路整条删了）。 */
@@ -707,12 +752,33 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
   }
 
   function start(next: WatchPace = pace): { ok: true } | { ok: false; message: string } {
-    stop();
+    stop('start 覆盖旧的');
     pace = next;
     generation += 1;
     wantRun = true;
     restartCount = 0;
     clearRestart();
+    // 【汐儿 · 11-27 陪伴一开就停】每趟陪伴都是**新的一趟**：上一次留下的交付/出图账必须清零。
+    // 不清的话 lastDeliverAt 还是上一趟（可能是几十分钟前）的时间，onFrame 里那句
+    // 「太久没交付」第一帧就成立，开了当场自己停——哥哥昨晚报的「一打开就关掉」就是它。
+    // delivered 同理：留着 1 还会让「开跑 20 秒先出一张」的 first 路径永不触发。
+    delivered = 0;
+    lastDeliverAt = null;
+    acc = 0;
+    dirty = false;
+    settle = null;
+    lastCutAt = -99;
+    lastMarkAt = -99;
+    lastFloorAt = 0;
+    prevHsv = null;
+    prevScore = null;
+    lastFrame = null;
+    frameCount = 0;
+    lastScoreSeen = 0;
+    peakScore = 0;
+    lastStatusLogAt = 0;
+    pending = [];
+    pendingLen = 0;
     startedAt = Date.now();
     lastChangeAt = Date.now();
     if (!spawnCapture()) return { ok: false, message: 'ffmpeg 起不来（抓屏失败）' };
@@ -730,9 +796,15 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
     if (nowWall - lastStatusLogAt >= 60_000) {
       lastStatusLogAt = nowWall;
       const starved = lastDeliverAt === null ? -1 : Math.round((nowWall - lastDeliverAt) / 1000);
+      // 【汐儿 · 11-26】老的那行只有「帧数和已出」，分不出「压根没帧」还是「有帧但画面没动」——
+      // 这两种在菜单上都长一个样（开着、不出图）。现在把分、峰值、累计、脏标一起写出来。
+      const needNow = tuning.integralLight * CAPTURE_FPS * tuning.paces[pace].integralSec;
       log(
-        `[watch] 状态 帧=${frameCount} 已出=${delivered} 距上次出图=${starved}s`,
+        `[watch] 状态 帧=${frameCount} 分=${lastScoreSeen.toFixed(1)} 峰=${peakScore.toFixed(1)} `
+        + `累计=${acc.toFixed(0)}/${needNow.toFixed(0)} 脏=${dirty ? 1 : 0} 已出=${delivered} `
+        + `距上次出图=${starved}s 节奏=${pace}`,
       );
+      peakScore = 0;
     }
     const now = (Date.now() - startedAt) / 1000;
 
@@ -746,6 +818,7 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       // 两条独立标定混成一条）；抖动/冰冷的画面本来就不会被算成「变了」。
       score = scorePairMoving(hsvPrev, hsv);
       lastScoreSeen = score;
+      if (score > peakScore) peakScore = score;
       // 只要画面真动了就记一笔：连续 15 分钟一动不动才自动收工（哥哥要的是「他看着我才在」；
       // 6 分钟会误伤读文档/看视频的人，11-09 晚放宽到 15 分钟并加「最近有人找过她」延长）
       if (score >= NOISE_MIN) lastChangeAt = Date.now();
@@ -802,7 +875,10 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
     }
     const need = tuning.integralLight * CAPTURE_FPS * profile.integralSec;
     // 累积变化够了就出一张（11-16 去宫格：不再等六帧攒满）
-    if (acc >= need) {
+    // 【汐儿 · 11-27】这一路也必须受档位的最短间隔管：以前只有 floor 那条看 minGapSec，
+    // 屏幕一直在动时 acc 几十秒就攒满一次，实测 105 秒出 26 张（每 4 秒一张），
+    // 「轻（最多 2 张/分）」等于没有。哥哥说的「几乎不停地在说话」就是它。
+    if (markDue(acc, need, now, lastMarkAt, profile.minGapSec)) {
       acc = 0;
       lastMarkAt = now;
       deliver(now, 'mark', score);
@@ -811,6 +887,16 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       lastMarkAt = now;
       acc = 0;
       deliver(now, 'floor', 0);
+    }
+    // 【汐儿 · 11-27 m07979】开跑先交一张：屏幕几乎不动时，头一张得等满 floorSec（现在 60 秒，
+    // 以前 180 秒），用户看到的就是「打开了、菜单开着、没反应」。所以开跑满 FIRST_SHOT_SEC
+    // 就先给她看一眼，不必等画面攒够变化。
+    // 注意单位：这里的 now 是「开跑后多少秒」（(Date.now()-startedAt)/1000），不是毫秒。
+    if (delivered === 0 && now >= WATCH_FIRST_SHOT_SEC) {
+      lastFloorAt = now;
+      lastMarkAt = now;
+      acc = 0;
+      deliver(now, 'first', 0);
     }
     prevScore = score;
 
@@ -826,19 +912,20 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       } else {
         log(`[watch] 连续 ${span}没变化，自己停了`);
         const bye = options.onStillStop;
-        stop();
+        stop('画面太久没变化');
         bye?.();
         return;
       }
     }
 
-    // 长时间完全没交付 → 自己停，别白烧 CPU
-    if (lastDeliverAt !== null && (Date.now() - lastDeliverAt) / 1000 > idleStopSec) {
+    // 长时间完全没交付 → 自己停，别白烧 CPU（判定抽成纯函数，见 idleStopReason）
+    const idleStop = idleStopReason(lastDeliverAt, startedAt, Date.now(), idleStopSec);
+    if (idleStop === 'idle') {
       log('[watch] 太久没动静，自己停了');
-      stop();
-    } else if (lastDeliverAt === null && (Date.now() - startedAt) / 1000 > idleStopSec) {
+      stop('太久没交付');
+    } else if (idleStop === 'never') {
       log('[watch] 一直没动静，自己停了');
-      stop();
+      stop('一直没交付');
     }
   }
 
@@ -950,9 +1037,13 @@ export function createWatchMode(options: WatchOptions): WatchHandle {
       return start(next);
     },
     setTuning(next?: Partial<WatchTuning> | null) {
+      const before = JSON.stringify(tuning);
       tuning = normalizeTuning(next);
-      // 间隔肉眼可见地变了就记一笔，排查「改了没生效」用
-      log(`[watch] 调参：突变 ${tuning.cutAbs}/${tuning.cutSpike}x/${tuning.cutMinGapSec}s 累计 ${tuning.integralLight} 尺寸 ${tuning.stillWidth}×${tuning.stillHeight}`);
+      // 只在**真的变了**时记一笔：热更新每 5 秒推一次同样的值，以前那就是每 5 秒一行噪音，
+      // 把真正有用的出图/停止行淹掉了（11-27 查陪伴时被这行刷屏）。
+      if (JSON.stringify(tuning) !== before) {
+        log(`[watch] 调参：突变 ${tuning.cutAbs}/${tuning.cutSpike}x/${tuning.cutMinGapSec}s 累计 ${tuning.integralLight} 尺寸 ${tuning.stillWidth}×${tuning.stillHeight}`);
+      }
     },
     tuning() {
       return tuning;

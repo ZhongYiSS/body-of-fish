@@ -12,6 +12,13 @@ import test from 'node:test';
 
 const here = import.meta.dirname;
 const indexCode = readFileSync(join(here, 'index.ts'), 'utf8').split('\r\n').join('\n');
+/** 念一段话的顺序搬去 say/loop.ts（模块化第 50 步）：播放出口两边一起数 */
+const loopCode = readFileSync(join(here, 'say', 'loop.ts'), 'utf8').split('\r\n').join('\n');
+// 【11-26 模块化第 51 步】仲裁中心搬去 say/center.ts：开念 / 保底闸 / 打断 / 换卷都在那边
+const centerCode = readFileSync(join(here, 'say', 'center.ts'), 'utf8').split('\r\n').join('\n');
+/** 气泡叶子写者搬去 core/say-bubble.ts，宿主策略搬去 say/bubble.ts */
+const storeCode = readFileSync(join(here, 'core', 'say-bubble.ts'), 'utf8').split('\r\n').join('\n');
+const bubbleCode = readFileSync(join(here, 'say', 'bubble.ts'), 'utf8').split('\r\n').join('\n');
 
 /** 取一个箭头函数的函数体：从签名往后找第一个 `=> {`，再配平花括号。 */
 function bodyOf(code: string, signature: string): string {
@@ -31,19 +38,38 @@ function bodyOf(code: string, signature: string): string {
   throw new Error(`${signature} 的函数体没闭合`);
 }
 
-test('主气泡：只有三个函数能碰 pets.<id>.say 这片叶子', () => {
-  const hits = [...indexCode.matchAll(/writePet\([^)]*'say'/gu)].map((hit) => hit[0]);
-  assert.equal(hits.length, 4, `say 叶子只许 4 处写入（收/写/立刻写/收），实际 ${hits.length}`);
+test('主气泡：唯一写者在 core/say-bubble.ts，宿主只留策略', () => {
+  const indexHits = [...indexCode.matchAll(/writePet\([^)]*'say'/gu)];
+  assert.equal(indexHits.length, 0, `index.ts 不许再直接写 say 叶子，实际 ${indexHits.length}`);
 
-  const writer = bodyOf(indexCode, 'const writeSayBubble = (');
-  assert.match(writer, /writePet\(petId, 'say', payload\)/u, 'writeSayBubble 要自己写叶子（chat 那条）');
-  assert.match(writer, /bubble\.say\(/u, 'writeSayBubble 的 companion 那条交给 core 的 bubble.say');
+  const storeHits = [...storeCode.matchAll(/deps\.writePet\([^)]*'say'/gu)];
+  assert.equal(storeHits.length, 2, `core/say-bubble.ts 只许写/收两处，实际 ${storeHits.length}`);
+  assert.match(storeCode, /deps\.writePet\(petId, 'say', payload\)/u);
+  assert.match(storeCode, /deps\.writePet\(petId, 'say', \{ clear: true \}\)/u);
 
-  const nower = bodyOf(indexCode, 'const writeSayNow = (');
-  assert.match(nower, /writePet\(petId, 'say', payload as never\)/u);
+  assert.match(bubbleCode, /if \(deps\.earPhaseNow\(\) === 'listen'\) \{/u);
+  assert.match(bubbleCode, /deps\.writeSay\(petId, payload as unknown as Record<string, unknown>, 'host\.chat'\)/u);
+  assert.match(bubbleCode, /companionSay\(petId,/u);
+  assert.match(bubbleCode, /deps\.writeSay\(petId, payload, 'host\.now'\)/u);
+  assert.match(bubbleCode, /deps\.clearSay\(petId, 'host\.clear'\)/u);
+  assert.match(bubbleCode, /deps\.clearSay\('main', 'host\.ear-clear'\)/u);
+});
 
-  const clearer = bodyOf(indexCode, 'const clearSayBubble = (');
-  assert.match(clearer, /clear: true/u);
+test('主气泡叶子：全 src/host 只有 core/say-bubble.ts 直写', () => {
+  const walk = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walk(full));
+      else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) out.push(full);
+    }
+    return out;
+  };
+  const storePath = join('core', 'say-bubble.ts');
+  const offenders = walk(here)
+    .filter((file) => !file.endsWith(storePath))
+    .filter((file) => /writePet\([^)]*'say'/u.test(readFileSync(file, 'utf8')));
+  assert.deepEqual(offenders, [], `这些文件还在直写 say 叶子：${offenders.join(', ')}`);
 });
 
 test('副气泡：push 的 id 只许这五个，think 只许被 drop', () => {
@@ -59,7 +85,11 @@ test('副气泡：push 的 id 只许这五个，think 只许被 drop', () => {
 
 test('说话：播放只有一处出口（仲裁中心内部）', () => {
   const calls = [...indexCode.matchAll(/await playAudio\(/gu)];
-  assert.equal(calls.length, 2, 'playAudio 只许仲裁中心里两处 await（文字 / 音频片段）');
+  assert.equal(calls.length, 0, '宿主的 playAudio 只是个注入的播放器，不该再有 await 出口');
+  const centerCalls = [...centerCode.matchAll(/await deps\.play\(/gu)];
+  assert.equal(centerCalls.length, 1, 'clip 的播放只许在 say/center.ts 里一处');
+  const loopCalls = [...loopCode.matchAll(/await deps\.play\(/gu)];
+  assert.equal(loopCalls.length, 1, '念一段话只许在 say/loop.ts 里有一处播放');
 });
 
 test('pipeline/ 只依赖 types.ts，不回头依赖宿主（类型引用例外）', () => {
@@ -111,23 +141,27 @@ test('换卷检查放在仲裁中心（11-18 缺口①）：所有说话路径�
   // 原来只有 chatWithPet 说完才查一次 → 只走陪伴 / 一眼看时卷永远不换
   const sites = [...indexCode.matchAll(/rollIfNeeded\(/gu)].length;
   const calls = indexCode.split('sessionRef?.rollIfNeeded()').length - 1;
-  assert.equal(sites, 1, `index.ts 里 rollIfNeeded 只该在 done() 里出现一次（含注释），实际 ${sites}`);
-  assert.equal(calls, 1, 'done() 里要用 sessionRef?.rollIfNeeded() 兜住所有说话路径');
+  assert.equal(sites, 1, `index.ts 里 rollIfNeeded 只该在注入的 roll() 里出现一次（含注释），实际 ${sites}`);
+  assert.equal(calls, 1, '宿主把 sessionRef?.rollIfNeeded() 交给仲裁中心兜住所有说话路径');
+  assert.ok(centerCode.includes("if (spec.kind === 'say') deps.roll();"), '仲裁中心收尾时要按 say 换卷');
   assert.ok(
     !indexCode.includes('.then(() =>\n        sessionStore.rollIfNeeded()'),
     'chatWithPet 不许再单独查一次（会漏掉陪伴/一眼看）',
   );
-  const done = bodyOf(indexCode, 'const done = (outcome: SpeakOutcome)');
-  assert.match(done, /if \(spec\.kind === 'say'\) void sessionRef\?\.rollIfNeeded\(\)/u, 'done() 里要按 say 收尾换卷');
+  const done = bodyOf(centerCode, 'const done = (outcome: SpeakOutcome)');
+  assert.match(done, /if \(spec\.kind === 'say'\) deps\.roll\(\)/u, 'done() 里要按 say 收尾换卷');
 });
 
 test('换完卷抽卡片（11-18 缺口②）：转 DSH 的模型也要能攒卡，门槛 2 句', () => {
-  const remember = bodyOf(indexCode, 'const rememberCards = async (');
+  // 第 26 步：卡库读写与「换卷记卡」搬去 memory/cards.ts，两条模型路仍在宿主（extractLongTermFacts）
+  const cardsCode = readFileSync(join(here, 'memory', 'cards.ts'), 'utf8').split('\r\n').join('\n');
+  const remember = bodyOf(cardsCode, 'const remember = async (');
   assert.match(remember, /if \(spoken\.length < 2\) return;/u, '门槛放宽到 2 句');
   assert.ok(
     !remember.includes('!usesOwnModel(found.conf)'),
     '不许再用 usesOwnModel 一刀切（转 DSH 时卡片永远是 0 张）',
   );
-  assert.match(remember, /if \(usesOwnModel\(found\.conf\)\)/u, '自己有模型才走网关');
-  assert.match(remember, /await generateChat\(\s*ctx,/u, '转 DSH 时借宿主聊天口抽卡');
+  const extract = bodyOf(indexCode, 'const extractLongTermFacts = async (');
+  assert.match(extract, /if \(usesOwnModel\(found\.conf\)\)/u, '自己有模型才走网关');
+  assert.match(extract, /await generateChat\(\s*ctx,/u, '转 DSH 时借宿主聊天口抽卡');
 });

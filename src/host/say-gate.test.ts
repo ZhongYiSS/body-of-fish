@@ -15,21 +15,24 @@ import test from 'node:test';
 const root = join(import.meta.dirname, '..', '..');
 const indexPath = join(root, 'src', 'host', 'index.ts');
 const configPath = join(root, 'src', 'host', 'config.ts');
-const index = readFileSync(indexPath, 'utf8');
+// 第 24 步：陪伴出声那两项的开关读写搬去 menu/actions.ts
+const index = readFileSync(indexPath, 'utf8') + readFileSync(join(root, 'src', 'host', 'menu', 'actions.ts'), 'utf8');
+// 第 29 步：出声那一段（原来的 playAudio）搬去 voice/playback.ts，闸和代数判断都在那边
+const playback = readFileSync(join(root, 'src', 'host', 'voice', 'playback.ts'), 'utf8');
 const config = readFileSync(configPath, 'utf8');
 
 test('静音闸只有一处：playAudio 里、代数判断之前', () => {
   assert.ok(index.includes('const voiceSpeakOn = (): boolean =>'), '该有唯一的 voiceSpeakOn');
   // 播放闸只有一处（菜单那边读状态，不算第二个分支）
-  assert.equal(index.split('if (!voiceSpeakOn())').length - 1, 1, '播放闸只许有一个');
-  const gate = index.indexOf('if (!voiceSpeakOn()) {');
-  const stale = index.indexOf('if (atEpoch !== undefined && atEpoch !== epoch) {');
+  assert.equal(playback.split('if (!voiceSpeakOn())').length - 1, 1, '播放闸只许有一个');
+  const gate = playback.indexOf('if (!voiceSpeakOn()) {');
+  const stale = playback.indexOf('if (atEpoch !== undefined && atEpoch !== epochNow()) {');
   assert.ok(gate > 0 && stale > 0, '两段都该在');
   assert.ok(gate < stale, '静音要先于「先看代数」，否则过期的句子还会被记一笔 play-skip stale-epoch');
 });
 
 test('静音时照常回调 onStart（气泡不能因为没声音就不冒）', () => {
-  const chunk = index.slice(index.indexOf('if (!voiceSpeakOn()) {'), index.indexOf('if (!voiceSpeakOn()) {') + 700);
+  const chunk = playback.slice(playback.indexOf('if (!voiceSpeakOn()) {'), playback.indexOf('if (!voiceSpeakOn()) {') + 700);
   assert.ok(chunk.includes('onStart?.()'), '静音分支必须调用 onStart');
   assert.ok(chunk.includes('play-skip muted'), '静音要留一行日志，别让人以为嗓子坏了');
   assert.ok(chunk.includes('resolve()'), '静音分支要收尾，不能把 await 挂住');

@@ -57,7 +57,7 @@ export class ServiceError extends Error {
 
 export interface PetServicesDeps {
   /** 只用到写气泡/读状态这三件（便于测试注入假的） */
-  core: Pick<PetCoreRuntime, 'say' | 'state' | 'writePetSection'>;
+  core: Pick<PetCoreRuntime, 'say' | 'state' | 'writePetSection' | 'clearSay'>;
   gateway: Pick<ModelGateway, 'vision' | 'speak' | 'status'>;
   /** 读本机图片（识图用）；默认 fs.readFile，测试可注入 */
   readImage?(path: string): Promise<Uint8Array>;
@@ -79,8 +79,8 @@ export function createPetServices(deps: PetServicesDeps): PetServices {
   let seq = 0;
 
   const clearBubble = async (petId: string): Promise<void> => {
-    // 与 POST /bubble/clear 同一份语义：写 `{clear:true}` 叶子，前端收到就收气泡
-    deps.core.writePetSection(petId, 'say', { clear: true });
+    // 与 POST /bubble/clear 同一份语义：走 core 的唯一气泡写者，写 {clear:true} 叶子
+    deps.core.clearSay(petId, 'services.clear');
     bubbles.delete(petId);
   };
 

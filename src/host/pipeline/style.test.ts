@@ -31,12 +31,17 @@ describe('说话规矩：一句 20 字、学会闲聊不复述（哥哥 m26171�
 });
 
 describe('说话规矩：两处共用，聊天不再没有规矩', () => {
-  it('聊天 system 拼上了 STYLE_RULES', () => {
-    const src = read('index.ts');
-    // m31144：规矩后面还接「他这会儿」公共块；m33631 又在中间插了「这轮为什么开口」
-    assert.match(src, /const baseSystem =[\s\S]{0,160}petSystemPrompt\(found\)/u);
-    assert.match(src, /memoryBlock[\s\S]{0,160}STYLE_RULES/u);
-    assert.match(src, /STYLE_RULES \+[\s\S]{0,200}contextBlock\(live\.line\)/u);
+  it('聊天 system 拼上了 STYLE_RULES（S4 收进 mind/context.ts）', () => {
+    const src = read('mind/context.ts');
+    // 顺序：人设 → 说话规矩 → 记忆 → 为什么开口 → 现场（S4 稳定前缀，别再挪回记忆后面）
+    assert.match(src, /parts\.persona \+ '\\n\\n' \+ STYLE_RULES[\s\S]{0,80}parts\.memory/u);
+    assert.match(src, /STYLE_RULES \+ '\\n\\n' \+ parts\.memory/u);
+    // chat-prompt 只保留旧导出名，实现必须委托给 context.ts
+    assert.match(read('mind/chat-prompt.ts'), /composeChatSystem/u);
+    // 宿主交给人设 + 记忆 + 缘由 + 现场这四样，不再自己手搓（陪伴那条路另有模板，见 game-talk.ts）
+    const index = read('index.ts');
+    assert.match(index, /chatSystem\(\{/u);
+    assert.equal(/chatSystem\(\{[\s\S]{0,400}STYLE_RULES/u.test(index), false, 'chatSystem 里别再塞规矩');
   });
 
   it('陪伴提示词用 {{style}} 而不是自己再写一套', () => {

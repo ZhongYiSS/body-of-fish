@@ -23,6 +23,10 @@ const codeOnly = (text: string): string =>
     .join('\n');
 
 const code = codeOnly(host.split('\r\n').join('\n'));
+/** 【11-26 模块化第二步】排队侧的账（start / drop / reject）改由 say/pump.ts 记 */
+const pumpCode = codeOnly(read('./say/pump.ts').split('\r\n').join('\n'));
+// 【11-26 模块化第 51 步】开念 / 收尾 / 暂停 / 卡死 / 打断的账搬去 say/center.ts
+const centerCode = codeOnly(read('./say/center.ts').split('\r\n').join('\n'));
 
 describe('嘴的账本：logs/mouth.log 的 [speak] 行', () => {
   test('noteSpeak 写进 mouth.log，tag 是 speak（11-19 八本并三本）', () => {
@@ -31,15 +35,18 @@ describe('嘴的账本：logs/mouth.log 的 [speak] 行', () => {
   });
 
   test('四类事件都记账：start / finish / drop / interrupt', () => {
-    assert.ok(code.includes('noteSpeak(\n      `start key='), '开念要记 start');
-    assert.ok(code.includes('`finish key=${spec.key} ok='), '收尾要记 finish');
-    assert.ok(code.includes('noteSpeak(`drop key=${key} reason='), '离队要记 drop');
-    assert.ok(code.includes('noteSpeak(`interrupt reason='), '打断要记 interrupt');
+    assert.ok(centerCode.includes('`start key='), '开念要记 start（带保底闸预算那行）');
+    assert.ok(centerCode.includes('`finish key=${spec.key} ok='), '收尾要记 finish');
+    assert.ok(pumpCode.includes('`drop key=${key} reason='), '离队要记 drop');
+    assert.ok(centerCode.includes('`interrupt reason='), '打断要记 interrupt');
+    // 中心只调 deps.note / deps.issue，真正落盘仍在宿主（一本账）
+    assert.ok(code.includes('note: (line) => {\n      noteSpeak(line);'), '仲裁中心的账要接到 noteSpeak');
+    assert.ok(code.includes('issue: (line) => {\n      noteVoiceIssue(line);'), '仲裁中心的账要接到 noteVoiceIssue');
   });
 
   test('被仲裁拒收、被保底闸掐掉也各记一行（这两条最容易被漏）', () => {
-    assert.match(code, /noteSpeak\(`reject key=\$\{spec\.key\} priority=/u);
-    assert.ok(code.includes('noteSpeak(`drop key=${spec.key} reason=stuck'), '保底闸要记 stuck');
+    assert.match(pumpCode, /`reject key=\$\{spec\.key\} priority=/u);
+    assert.ok(centerCode.includes('`drop key=${spec.key} reason=stuck'), '保底闸要记 stuck');
   });
 
   test('气泡与播放也进同一本，用 tag 区分（不再各开一个文件）', () => {

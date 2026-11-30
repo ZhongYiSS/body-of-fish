@@ -19,7 +19,26 @@ import { fileURLToPath } from 'node:url';
 const readSource = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const core = readSource('./pet-core.ts');
-const host = readSource('../index.ts');
+// 路由按面搬去了 ../routes/*.ts（模块化第 8–15 步），两侧一起读，别让「路由还在」变成
+// 一句任何注释都能满足的空话：每搬走一块，就把那个文件加进这个集合。
+const host =
+  readSource('../index.ts') +
+  readSource('../routes/motion.ts') +
+  readSource('../routes/say.ts') +
+  readSource('../routes/config.ts') +
+  readSource('../routes/voice.ts') +
+  readSource('../routes/services.ts') +
+  readSource('../routes/eyes.ts') +
+  readSource('../routes/chat.ts') +
+  readSource('../routes/status.ts') +
+  readSource('../routes/menu.ts') +
+  readSource('../routes/live.ts') +
+  readSource('../routes/self-check.ts') +
+  readSource('../routes/pet.ts') +
+  readSource('../routes/window.ts') +
+  readSource('../routes/v1.ts') +
+  readSource('../routes/media.ts') +
+  readSource('../routes/playback.ts');
 
 describe('PetCore 边界', () => {
   test('不许 import src/shared（DSH 单文件加载会拆 chunk 导致插件加载失败）', () => {

@@ -1,9 +1,10 @@
 /**
  * 模型方案（哥哥 11-11 m19534：填模型那些要能像提示词那样一页签一套、点一下整套换）。
  *
- * 一套方案 = 两块快照，切的时候一起写回去：
+ * 一套方案 = 三块快照，切的时候一起写回去：
  *   ① `ai`：AI 设置那一整份（对话模型的协议 / 地址 / 模型 / 密钥 / 自定义头 / 开关…）；
- *   ② `model`：宠物配置里的 `model` 段（看图与声音的后端、地址、模型、密钥、发声协议）。
+ *   ② `model`：宠物配置里的 `model` 段（看图与声音的后端、地址、模型、密钥、发声协议）；
+ *   ③ `asr`：宠物配置顶层的听写段（本地/联网、地址、模型、密钥）。
  *
  * 为什么是"快照整段"而不是"按字段拼"：这两块本来就各自是一份完整配置，逐字段拼一定会漏
  * （11-09 已经踩过 zod `.partial()` 把 `extraHeaders` 补成 `{}` 的坑）。整段存、整段写，
@@ -27,6 +28,8 @@ export interface ModelProfile {
   ai: Record<string, unknown>;
   /** 宠物配置的 model 段（看图 + 声音 + 对话那张描述） */
   model: Record<string, unknown>;
+  /** 宠物配置顶层的 asr 段（听写后端）；旧方案文件没有这一块，读的时候按可选处理 */
+  asr?: Record<string, unknown>;
   /** 最后一次写回的时间（ISO），页面上显示"这套是什么时候存的" */
   savedAt: string;
 }
@@ -40,6 +43,8 @@ export interface ProfileStore {
 export interface ProfileSnapshot {
   ai: Record<string, unknown>;
   model: Record<string, unknown>;
+  /** 听写段；旧调用方不传也不会破坏兼容 */
+  asr?: Record<string, unknown>;
 }
 
 export interface ProfileServiceDeps {
@@ -51,6 +56,8 @@ export interface ProfileServiceDeps {
   applyAi(ai: Record<string, unknown>): Promise<void>;
   /** 把方案里的 model 段写回宠物配置 */
   applyModel(model: Record<string, unknown>): void;
+  /** 把方案里的 asr 段写回宠物配置（旧测试/旧调用方可以不传） */
+  applyAsr?(asr: Record<string, unknown>): void;
   /** 现在的时间（测试注入） */
   now?: () => Date;
   /** 新方案的 id（测试注入） */
@@ -93,11 +100,13 @@ export function readProfileStore(file: string): ProfileStore | undefined {
       const ai = asDict(item.ai);
       const model = asDict(item.model);
       if (!id || !ai || !model) continue;
+      const asr = asDict(item.asr);
       profiles.push({
         id,
         name: cleanProfileName(item.name, id),
         ai,
         model,
+        ...(asr ? { asr } : {}),
         savedAt: typeof item.savedAt === 'string' ? item.savedAt : '',
       });
     }
@@ -142,7 +151,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
 
   const capture = (): ProfileSnapshot => {
     const snap = deps.readSnapshot();
-    return { ai: snap.ai, model: snap.model };
+    return { ai: snap.ai, model: snap.model, ...(snap.asr ? { asr: snap.asr } : {}) };
   };
 
   function seed(): ProfileStore {
@@ -152,6 +161,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
       name: '方案 1',
       ai: snap.ai,
       model: snap.model,
+      ...(snap.asr ? { asr: snap.asr } : {}),
       savedAt: now().toISOString(),
     };
     const store: ProfileStore = { version: 1, activeId: first.id, profiles: [first] };
@@ -173,6 +183,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
       // 先写 AI 再写宠物配置：AI 那份写失败就当整次没切（下面的 activeId 也不动）
       await deps.applyAi(target.ai);
       deps.applyModel(target.model);
+      if (target.asr) deps.applyAsr?.(target.asr);
       const next = { ...store, activeId: target.id };
       writeProfileStore(deps.file, next);
       return toList(next);
@@ -187,6 +198,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
         ...store.profiles[index],
         ai: snap.ai,
         model: snap.model,
+        ...(snap.asr ? { asr: snap.asr } : {}),
         savedAt: now().toISOString(),
       };
       const profiles = store.profiles.slice();
@@ -205,6 +217,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
         name: cleanProfileName(name, `方案 ${store.profiles.length + 1}`),
         ai: snap.ai,
         model: snap.model,
+        ...(snap.asr ? { asr: snap.asr } : {}),
         savedAt: now().toISOString(),
       };
       const next: ProfileStore = { ...store, activeId: created.id, profiles: [...store.profiles, created] };
@@ -236,6 +249,7 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
         const fallback = profiles[0];
         await deps.applyAi(fallback.ai);
         deps.applyModel(fallback.model);
+        if (fallback.asr) deps.applyAsr?.(fallback.asr);
         next.activeId = fallback.id;
       }
       writeProfileStore(deps.file, next);

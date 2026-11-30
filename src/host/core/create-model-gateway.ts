@@ -12,13 +12,18 @@
 import {
   ModelCallError,
   compatChat,
+  compatChatWithUsage,
   compatSpeak,
   compatVision,
+  sniffImageMime,
+  toDataUrl,
+  type CompatContentPart,
   type CompatMessage,
 } from './adapters/openai-compat';
 import { sovitsSpeak } from './adapters/gpt-sovits';
 import { sapiSpeak } from './adapters/windows-tts';
 import { edgeSpeak } from './adapters/edge-tts';
+import type { TokenUsage } from './token-usage';
 import {
   type Backend,
   type CapabilityConfig,
@@ -57,12 +62,57 @@ export interface ModelGatewayDeps {
   extraHeaders?(baseUrl: string): Record<string, string> | undefined;
 }
 
-/** 把 ChatRequest 的消息整理成 OpenAI 兼容形状（图片走 data URL 的部分留待需要时再读盘）。 */
-function toCompatMessages(request: ChatRequest): CompatMessage[] {
-  return request.messages.map((m) => ({
-    role: m.role,
-    content: m.text,
-  }));
+/**
+ * 把 ChatRequest 的消息整理成 OpenAI 兼容形状。
+ *
+ * 【11-25 任务 5】带图：消息上给了 `image`（本地绝对路径）就把那张图读成 data URL 挂在这一条上。
+ * 读不出来只是这一条退回纯文本——**绝不因为一张图让整句话发不出去**。
+ */
+async function toCompatMessages(request: ChatRequest, withImages: boolean): Promise<CompatMessage[]> {
+  const out: CompatMessage[] = [];
+  for (const m of request.messages) {
+    const file = withImages ? (m.image ?? '').trim() : '';
+    if (file === '') {
+      out.push({ role: m.role, content: m.text });
+      continue;
+    }
+    try {
+      const { readFile } = await import('node:fs/promises');
+      const bytes = new Uint8Array(await readFile(file));
+      if (bytes.byteLength === 0) throw new Error('图片是空的');
+      const parts: CompatContentPart[] = [{ type: 'text', text: m.text }];
+      parts.push({ type: 'image_url', image_url: { url: toDataUrl(bytes, sniffImageMime(bytes)) } });
+      out.push({ role: m.role, content: parts });
+    } catch (error) {
+      console.warn(`[dsh-pet] 这张图读不出来，这条消息只发文字：${error instanceof Error ? error.message : String(error)}`);
+      out.push({ role: m.role, content: m.text });
+    }
+  }
+  return out;
+}
+
+/**
+ * 这些后端上次带图被拒了（`baseUrl|model`）：下一轮直接按纯文本发，不用每次先撞一次 400。
+ * 用户换模型 / 换地址就自然失效——键里带着两者。
+ */
+const imageRejected = new Set<string>();
+
+function hasImage(request: ChatRequest): boolean {
+  return request.messages.some((m) => typeof m.image === 'string' && m.image.trim() !== '');
+}
+
+/**
+ * 像「这个后端/模型不收图」的失败——**只有它**才值得把该后端永久按纯文字对待。
+ *
+ * 11-28 的坑：以前这里不分类，带图那次抛什么错都记进 imageRejected，包括
+ * 「他按新热键把这一眼顶掉」的取消异常。于是取消一次之后，这一进程里所有截图
+ * 都改成纯文字发出去，模型只能回「图没传过来」（哥哥报的「一眼看啥都看不到」）。
+ * 超时、限流、空回复同理，都不能算「后端不收图」。
+ */
+function looksLikeImageRejection(error: unknown): boolean {
+  if (!(error instanceof ModelCallError)) return false;
+  if (error.code !== 'bad-response' && error.code !== 'unsupported') return false;
+  return /image|vision|modal|multimodal|media|图片|不支持/iu.test(error.message);
 }
 
 function asError(error: unknown): ModelError {
@@ -110,19 +160,48 @@ export function createModelGateway(deps: ModelGatewayDeps): ModelGateway {
       try {
         const backend = backendFor('chat');
         let text: string;
+        /** 供应商真实 usage；会话后端没有，保持 undefined。 */
+        let usage: TokenUsage | undefined;
         if (backend.kind === 'session') {
           const session = deps.session;
           if (!session) throw new ModelCallError('not-configured', '还没接上 DSH 会话');
           text = await session.chat(request);
         } else {
-          text = await compatChat(
-            compatBackend(backend, deps.extraHeaders),
-            toCompatMessages(request),
-            { ...options, signal: request.signal },
-          );
+          const compat = compatBackend(backend, deps.extraHeaders);
+          const key = `${backend.kind === 'local' ? backend.endpoint : backend.baseUrl}|${backend.model ?? ''}`;
+          const wantsImage = hasImage(request) && !imageRejected.has(key);
+          try {
+            const first = await compatChatWithUsage(compat, await toCompatMessages(request, wantsImage), {
+              ...options,
+              signal: request.signal,
+            });
+            text = first.text;
+            usage = first.usage;
+          } catch (error) {
+            if (!wantsImage) throw error;
+            // 取消不是「不收图」：他按新热键/新消息把这一眼顶掉时也会走到这里。
+            if (request.signal?.aborted) throw error;
+            const rejection = looksLikeImageRejection(error);
+            // 400/422（含空回复）值得按纯文字再试一次；连不上、鉴权、限流不重试。
+            const retryPlain = rejection || (error instanceof ModelCallError && error.code === 'bad-response');
+            if (!retryPlain) throw error;
+            if (rejection) {
+              // 只有明确像「不收图」才记住，下次别再撞。
+              imageRejected.add(key);
+              console.warn(`[dsh-pet] 这个后端不收图，改用纯文本：${error instanceof Error ? error.message : String(error)}`);
+            } else {
+              console.warn(`[dsh-pet] 带图这次没成，改用纯文本再试一次：${error instanceof Error ? error.message : String(error)}`);
+            }
+            const retried = await compatChatWithUsage(compat, await toCompatMessages(request, false), {
+              ...options,
+              signal: request.signal,
+            });
+            text = retried.text;
+            usage = retried.usage;
+          }
         }
         yield { type: 'text', text };
-        yield { type: 'done' };
+        yield usage === undefined ? { type: 'done' } : { type: 'done', usage };
       } catch (error) {
         yield { type: 'error', error: asError(error) };
       }

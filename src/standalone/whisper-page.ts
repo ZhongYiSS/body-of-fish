@@ -103,7 +103,7 @@ export const whisperScript = `
         const seconds = Math.max(20, Math.min(600, Math.round(Number(data.companionIntervalSec) || Number(field.value))));
         field.value = String(seconds);
         current.textContent = '当前：每 ' + seconds + ' 秒';
-        message('已保存，下一次看一眼按新间隔走', 'ok');
+        message('已保存（关一下再开，新间隔才生效）', 'ok');
         return;
       }
       const data = await request('POST', { whisperIntervalSec: Number(field.value) });

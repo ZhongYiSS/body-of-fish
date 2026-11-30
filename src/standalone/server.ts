@@ -10,7 +10,9 @@ import { publicSettings, validateSettings } from './settings';
 import type { StandaloneSettingsService } from './settings';
 import { settingsPage, settingsScript, settingsStyle } from './settings-page';
 import { petSettingsPage, petSettingsScript, petSettingsStyle } from './pet-settings-page';
+import { PetConfigConflictError, PetConfigUnreadableError } from './pet-settings';
 import type { ProfileService } from './ai-profiles';
+import type { EarTools } from './ear-tools';
 import { whisperPage, whisperScript, whisperStyle } from './whisper-page';
 
 export const DEFAULT_STANDALONE_PORT = 3080;
@@ -36,8 +38,10 @@ export interface StandaloneServerOptions {
   security?: RequestSecurity;
   ai?: StandaloneSettingsService;
   pet?: StandalonePetSettingsService;
-  /** 模型方案（一页签一套：对话 + 看图 + 声音整份快照） */
+  /** 模型方案（一页签一套：对话 + 看图 + 声音 + 听写整份快照） */
   profiles?: ProfileService;
+  /** 听写工具：列麦克风 / 扫本地模型 / 试听（独立模式才有） */
+  earTools?: EarTools;
   /** Override only for deterministic timeout tests. */
   bodyTimeoutMs?: number;
 }
@@ -65,7 +69,7 @@ function sendAsset(res: ServerResponse, body: string, type: string): void {
     'content-type': `${type}; charset=utf-8`,
     'content-length': Buffer.byteLength(body),
     'content-security-policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     'x-frame-options': 'DENY',
   });
   res.end(body);
@@ -139,9 +143,23 @@ function testHandler(
         req.once('error', reject);
       });
       const bodyStr = Buffer.concat(chunks).toString('utf8');
-      const input = bodyStr ? JSON.parse(bodyStr) : {};
+      const input: unknown = bodyStr ? JSON.parse(bodyStr) : {};
+      const dict = input !== null && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+      // 【11-25 任务 5】同一个端点带 mode:'vision' 就做「收不收图」的探测（设置页的检测按钮用它）
+      if (dict.mode === 'vision' && ai?.probeVision) {
+        sendJson(
+          res,
+          200,
+          await ai.probeVision(
+            dict as { protocol?: string; baseUrl?: string; model?: string; apiKey?: string },
+          ),
+        );
+        return;
+      }
       if (ai?.testConnection) {
-        const result = await ai.testConnection(input);
+        const result = await ai.testConnection(
+          dict as { protocol?: string; baseUrl?: string; model?: string; apiKey?: string },
+        );
         sendJson(res, 200, result);
       } else {
         sendJson(res, 200, { ok: false, message: '当前环境未配置测试能力' });
@@ -174,9 +192,12 @@ function petSettingsHandler(
       windowStart = Date.now();
       count = 0;
     }
-    count += 1;
-    if (count > 20) {
-      rejectRequest(res, 429, '保存过于频繁，请稍后再试');
+    // 【11-25】只数**成功**的保存：以前在校验之前就 +1，填错一次也算一次，手抖几次就被挡在门外；
+    // 而且 429 不给 Retry-After，页面只能说"稍后再试"。现在数成功次数 + 告诉还要等几秒。
+    if (count >= 20) {
+      const waitSec = Math.max(1, Math.ceil((60000 - (Date.now() - windowStart)) / 1000));
+      res.setHeader('retry-after', String(waitSec));
+      rejectRequest(res, 429, `保存过于频繁，${waitSec} 秒后再试`);
       return;
     }
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -192,11 +213,23 @@ function petSettingsHandler(
       });
       const raw = Buffer.concat(chunks);
       if (raw.byteLength > MAX_SETTINGS_BYTES) {
-        rejectRequest(res, 413, '设置内容过大');
+        rejectRequest(res, 413, `设置内容过大（上限 ${Math.round(MAX_SETTINGS_BYTES / 1024)} KB）`);
         return;
       }
-      sendJson(res, 200, await pet.saveSettings(JSON.parse(raw.toString('utf8'))));
+      const saved = await pet.saveSettings(JSON.parse(raw.toString('utf8')));
+      count += 1;
+      sendJson(res, 200, saved);
     } catch (error) {
+      // 配置文件被手改坏：409 + 说清楚，绝不静默用空对象重建把用户的字段抹掉
+      if (error instanceof PetConfigUnreadableError) {
+        rejectRequest(res, 409, error.message, 'config-unreadable');
+        return;
+      }
+      // 页面看到的那份配置已经不是磁盘上的那份（另一个窗口改过）：409 让页面刷新，别覆盖
+      if (error instanceof PetConfigConflictError) {
+        rejectRequest(res, 409, error.message, 'config-conflict');
+        return;
+      }
       rejectRequest(res, 400, error instanceof Error ? error.message : '桌宠设置未保存');
     }
   };
@@ -270,6 +303,78 @@ function profileHandler(
       rejectRequest(res, 400, error instanceof Error ? error.message : '模型方案没改成');
     }
   };
+}
+
+function earRoutes(
+  tools: EarTools | undefined,
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  url: URL,
+): void {
+  if (!tools) {
+    rejectRequest(res, 503, '听写工具还没有准备好');
+    return;
+  }
+  if (pathname === '/standalone-pet/audio-inputs') {
+    if (req.method !== 'GET') {
+      rejectRequest(res, 405, '仅支持 GET');
+      return;
+    }
+    void tools.listAudioInputs().then(
+      (devices) => sendJson(res, 200, { devices }),
+      () => sendJson(res, 200, { devices: [] }),
+    );
+    return;
+  }
+  if (pathname === '/standalone-pet/asr-models') {
+    if (req.method !== 'GET') {
+      rejectRequest(res, 405, '仅支持 GET');
+      return;
+    }
+    void tools.listModels(url.searchParams.get('root') ?? '').then(
+      (data) => sendJson(res, 200, data),
+      (error: unknown) => rejectRequest(res, 400, error instanceof Error ? error.message : '模型目录读不了'),
+    );
+    return;
+  }
+  if (pathname === '/standalone-pet/asr-test') {
+    if (req.method !== 'POST') {
+      rejectRequest(res, 405, '仅支持 POST');
+      return;
+    }
+    void (async () => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        const buf = Buffer.from(chunk as Buffer);
+        size += buf.length;
+        if (size > 4096) {
+          rejectRequest(res, 413, '内容过大');
+          return;
+        }
+        chunks.push(buf);
+      }
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
+      } catch {
+        rejectRequest(res, 400, '请用 JSON 提交试听时长');
+        return;
+      }
+      const seconds = Number(body.seconds ?? 3);
+      try {
+        const result = await tools.testAsr(Number.isFinite(seconds) ? seconds : 3);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (error) {
+        rejectRequest(res, 400, error instanceof Error ? error.message : '试听失败');
+      }
+    })().catch(() => {
+      if (!res.headersSent) rejectRequest(res, 500, '试听失败');
+    });
+    return;
+  }
+  rejectRequest(res, 404, '没有这个听写接口');
 }
 
 function dispatch(
@@ -349,6 +454,14 @@ function dispatch(
     }
     if (pathname === '/standalone-pet/profiles') {
       void profiles(req, res).catch((error: unknown) => fail(res, error, options.logger));
+      return;
+    }
+    if (
+      pathname === '/standalone-pet/audio-inputs' ||
+      pathname === '/standalone-pet/asr-models' ||
+      pathname === '/standalone-pet/asr-test'
+    ) {
+      earRoutes(options.earTools, req, res, pathname, new URL(req.url ?? '/', 'http://127.0.0.1'));
       return;
     }
     const route = options.routes.find((candidate) => matches(candidate, pathname));

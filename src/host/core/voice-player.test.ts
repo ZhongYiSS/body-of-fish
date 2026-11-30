@@ -25,17 +25,20 @@ test('daemon 脚本：起播/播完/失败/淡出都要回报', () => {
   assert.ok(script.includes('& $pump'), '主循环每轮都要泵一次');
   // 空闲久了先放 150ms 静音把音频端点叫醒（「只有别的软件出声时才发音」的修法）
   assert.ok(script.includes('silent.wav'), '要引用静音预热文件');
-  assert.ok(script.includes('$warmGapMs = 30000'), '空闲超过 30 秒才预热');
+  assert.ok(script.includes('$warmGapMs = 5000'), '空闲超过 5 秒就预热（30 秒会让停顿后的下一句没声）');
+  // 11-30：宿主测出的时长优先，daemon 不许被 NaturalDuration 的旧值/静音文件带短
+  assert.ok(script.includes('$parts[4]'), 'PLAY 命令要读宿主给的时长');
+  assert.ok(script.includes('if ($ms -le 0)'), '没有宿主时长才回退 NaturalDuration');
   // 轮询间隔 20ms：再短白烧 CPU，再长旗标反应慢
   assert.ok(script.includes('Start-Sleep -Milliseconds 20'));
 });
 
-test('命令格式：PLAY|路径|音量|token', () => {
-  assert.equal(playCommand('C:/a/b.wav', 90, 'tok-1'), 'PLAY|C:/a/b.wav|0.90|tok-1');
-  // 音量夹在 0~100，坏值按 100
-  assert.equal(playCommand('C:/a/b.wav', 250, 't'), 'PLAY|C:/a/b.wav|1.00|t');
-  assert.equal(playCommand('C:/a/b.wav', -5, 't'), 'PLAY|C:/a/b.wav|0.00|t');
-  assert.equal(playCommand('C:/a/b.wav', Number.NaN, 't'), 'PLAY|C:/a/b.wav|1.00|t');
+test('命令格式：PLAY|路径|音量|token|时长', () => {
+  assert.equal(playCommand('C:/a/b.wav', 90, 'tok-1', 13_440), 'PLAY|C:/a/b.wav|0.90|tok-1|13440');
+  // 音量夹在 0~100，坏值按 100；时长坏值按 0（daemon 回退 NaturalDuration）
+  assert.equal(playCommand('C:/a/b.wav', 250, 't', 2_832), 'PLAY|C:/a/b.wav|1.00|t|2832');
+  assert.equal(playCommand('C:/a/b.wav', -5, 't', 1_000), 'PLAY|C:/a/b.wav|0.00|t|1000');
+  assert.equal(playCommand('C:/a/b.wav', Number.NaN, 't', Number.NaN), 'PLAY|C:/a/b.wav|1.00|t|0');
 });
 
 test('没预热就没就绪；dispose 幂等', () => {
@@ -68,3 +71,27 @@ test('起 daemon 前必须清空命令文件（残留的 QUIT 会让它一进循
   // dispose 收摊后不许把 QUIT 留在盘上
   assert.ok(!src.includes("writeFileSync(cmdFile, 'QUIT|x|0')"), 'dispose 不许把 QUIT 写死留在文件里');
 });
+
+test('切默认输出设备后要能自己缓过来：每句开播前比一次端点（11-27 m08815）', () => {
+  const script = daemonScript('C:/tmp/x');
+  // 走 CoreAudio 的 IMMDeviceEnumerator 取默认渲染端点（不用 WinRT，PowerShell 5 能直接编）
+  assert.ok(script.includes('FishAudioDevice'), '要有默认端点探测类');
+  assert.ok(script.includes('BCDE0395-E52F-467C-8E3D-C4579291692E'), 'MMDeviceEnumerator 的 CLSID');
+  assert.ok(script.includes("$devSource = @'"), 'C# 用 here-string 内嵌');
+  assert.ok(script.includes("\n'@"), 'here-string 要收口');
+  // 编不出来只关检测，不许拖死嗓子
+  assert.ok(script.includes('$devOk = $false'), '默认当没有检测能力');
+  assert.ok(
+    /try \{ Add-Type -TypeDefinition \$devSource[^\n]*\$devOk = \$true \} catch \{ \}/.test(script),
+    'Add-Type 失败要吞掉',
+  );
+  // 比对必须在开播之前，变了先关旧的再新建（Close 过的实例不能再 Open）
+  const gate = script.indexOf('if ($devOk) {');
+  const open = script.indexOf('$mp.Open([uri]$parts[1])');
+  assert.ok(gate > 0 && open > gate, '设备比对要在 Open 之前');
+  const block = script.slice(gate, open);
+  assert.ok(block.includes('$mp.Close()'), '变了先关旧的');
+  assert.ok(block.includes('$mp = New-Object System.Windows.Media.MediaPlayer'), '再新建一个');
+  assert.ok(block.includes('if ($playing) { $mp.Stop() }'), '正在放就停掉');
+});
+

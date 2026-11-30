@@ -27,15 +27,19 @@ import { fileURLToPath } from 'node:url';
 const readSource = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const host = readSource('./index.ts');
+// 配置与模型六条已搬去 ./routes/config.ts（模块化第 11 步）：/config 的两条写接口与 /reload 都在那边，
+// 断言要两侧一起看，否则「路由还在」就成了一句任何注释都能满足的空话。
+const configRoutes = readSource('./routes/config.ts');
+const hostAll = host + configRoutes;
 const sprite = readSource('../../runtime/electron-helper/sprite.js');
 
 describe('桌面端「重载配置」—— 菜单 → 宿主重启 Helper', () => {
   test('宿主：POST /reload 复用 syncDesktop()，且只重启、不写配置文件', () => {
-    const block = /if \(rest === 'reload'\) \{([\s\S]*?)\n {4}\}/.exec(host);
+    const block = /if \(rest === 'reload'\) \{([\s\S]*?)\n {2}\}/.exec(configRoutes);
     assert.ok(block, '宿主必须有 /reload 路由');
     const body = block[1];
     assert.ok(/method !== 'POST'/.test(body), 'reload 只接受 POST（重载是动作，不是可缓存的资源）');
-    assert.ok(/void syncDesktop\(\)/.test(body), 'reload 必须复用 syncDesktop()：与保存同一条重启路径');
+    assert.ok(/deps\.syncDesktop\(\)/.test(body), 'reload 必须复用 syncDesktop()：与保存同一条重启路径');
     assert.ok(
       !/writeFile|saveUserConfig|syncUserConfigFromDefault/.test(body),
       'reload 只重启 Helper，绝不碰配置文件（写盘是 PUT /config 的职责）',
@@ -57,13 +61,17 @@ describe('桌面端「重载配置」—— 菜单 → 宿主重启 Helper', () 
       '「显示位置」同样必须走 S.postAction（带令牌、body 自动序列化）',
     );
     assert.ok(
-      new RegExp(`rest === '${route}'`).test(host),
+      new RegExp(`rest === '${route}'`).test(hostAll),
       `桌面端请求的路由 /${route} 在宿主不存在（改名只改了一侧）`,
     );
   });
 
   test('syncDesktop 是唯一的重启入口：两个 /config 写接口、/reload 与 /pet-display 都走它', () => {
-    const calls = host.match(/void syncDesktop\(\)/g) ?? [];
-    assert.equal(calls.length, 4, 'PUT /config、POST /config、POST /reload、POST /pet-display 都应走 syncDesktop()');
+    // routes/config.ts 里三条（PUT /config、POST /config、/reload）；index.ts 里一条真调用（/pet-display）
+    // 加一处接线转发 `syncDesktop: () => void syncDesktop()`
+    const routeCalls = configRoutes.match(/deps\.syncDesktop\(\)/g) ?? [];
+    assert.equal(routeCalls.length, 3, 'PUT /config、POST /config、POST /reload 都应走 syncDesktop()');
+    const hostCalls = host.match(/void syncDesktop\(\)/g) ?? [];
+    assert.equal(hostCalls.length, 2, '/pet-display 一处真调用 + 一处接线转发');
   });
 });

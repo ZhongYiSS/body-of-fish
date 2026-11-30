@@ -13,6 +13,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const code = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8').split('\r\n').join('\n');
+// 【11-26 模块化第 2 步】一眼看的主体搬去 see/look.ts，顺序契约跟着它走
+const lookCode = readFileSync(join(import.meta.dirname, 'see', 'look.ts'), 'utf8').split('\r\n').join('\n');
+// 【11-26 模块化第 50 步】念一段话的顺序搬去 say/loop.ts：气泡/灯的先后看那边
+const loopCode = readFileSync(join(import.meta.dirname, 'say', 'loop.ts'), 'utf8').split('\r\n').join('\n');
 
 test('【在看】在「按下那一刻」亮：一眼看进门就点灯，早于截屏/识图', () => {
   const at = code.indexOf('const lookOnce = async (');
@@ -20,13 +24,16 @@ test('【在看】在「按下那一刻」亮：一眼看进门就点灯，早�
   const body = code.slice(at, code.indexOf('const sayOnce = async (', at));
   const lampAt = body.indexOf("pushHint('watch', '【在看】'");
   assert.ok(lampAt > 0, 'lookOnce 里没有点【在看】');
-  const shotAt = body.indexOf('await screenCapture.capture()');
-  const eyesAt = body.indexOf('.eyes.look(');
-  assert.ok(shotAt > 0 && eyesAt > 0, '找不到截屏 / 识图调用');
-  assert.ok(lampAt < shotAt, '灯要在截屏之前亮（截屏要 0.5 秒）');
-  assert.ok(lampAt < eyesAt, '灯要在识图之前亮（识图 2~5 秒，这是「等太久」的主因）');
-  // 所有出口都要灭灯
-  assert.ok(/finally \{\s*\/\/ 兜底[\s\S]{0,200}dropHint\('watch'\);/u.test(body), 'lookOnce 缺 finally 灭灯');
+  assert.ok(body.includes('runLook({'), '一眼看的主体要落在 see/look.ts');
+  const beginAt = lookCode.indexOf('deps.onBegin();');
+  const shotAt = lookCode.indexOf('await deps.capture();');
+  const eyesAt = lookCode.indexOf('deps.eyesLook(');
+  assert.ok(beginAt > 0 && shotAt > 0 && eyesAt > 0, '找不到点灯 / 截屏 / 识图');
+  assert.ok(beginAt < shotAt, '灯要在截屏之前亮（截屏要 0.5 秒）');
+  assert.ok(beginAt < eyesAt, '灯要在识图之前亮（识图 2~5 秒，这是「等太久」的主因）');
+  // 所有出口都要灭灯：runLook 的 finally 调 onEnd，宿主把它接到 dropHint('watch')
+  assert.ok(/finally \{[\s\S]{0,200}deps\.onEnd\(\);/u.test(lookCode), 'runLook 缺 finally 收灯');
+  assert.ok(body.includes("dropHint('watch')"), 'onEnd 里要灭 watch');
 });
 
 test('灯只由一处点亮：thinkOnScreen 不再自己点（否则同一件事亮两盏）', () => {
@@ -39,14 +46,14 @@ test('灯只由一处点亮：thinkOnScreen 不再自己点（否则同一件事
 });
 
 test('她开口那一刻灭【在看】，换成【在说】', () => {
-  const inner = code.indexOf('const runSpeakTextInner = async (');
-  assert.ok(inner > 0);
-  const showAt = code.indexOf('const show = (): void => {', inner);
-  assert.ok(showAt > 0);
-  const showBody = code.slice(showAt, showAt + 1_400);
-  const offAt = showBody.indexOf("dropHint('watch')");
-  const onAt = showBody.indexOf("pushHint('say'");
-  assert.ok(offAt > 0, 'show() 里要灭「在看」');
-  assert.ok(onAt > offAt, '先灭「在看」再挂「在说」');
-  assert.ok(offAt > showBody.indexOf('bubbleOwner = { petId, source };'), '灭灯要在「真的开始播」之后');
+  const showAt = loopCode.indexOf('const show = (): void => {');
+  assert.ok(showAt > 0, 'say/loop.ts 里找不到 show()');
+  const showBody = loopCode.slice(showAt, showAt + 1_400);
+  const ownerAt = showBody.indexOf('deps.claimOwner(petId, source);');
+  const hintAt = showBody.indexOf('deps.showHint(line);');
+  assert.ok(ownerAt > 0, 'show() 里要先认领气泡');
+  assert.ok(hintAt > ownerAt, '灭「在看」挂「在说」要在「真的开始播」之后');
+  // 灭/挂具体挂在哪：宿主注入的 showHint（两件事必须同一处，否则灯会闪空）
+  assert.ok(code.includes("dropHint('watch');"), 'showHint 里要灭 watch');
+  assert.ok(code.includes("pushHint('say', '【在说】', 'task');"), 'showHint 里要挂 say');
 });

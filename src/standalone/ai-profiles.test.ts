@@ -62,6 +62,40 @@ test('第一次 list 会拿当前配置现开一套「方案 1」，并写进文
   }
 });
 
+test('模型方案：听写 asr 段也随方案存、切回来一起写回', async () => {
+  const dir = tempDir();
+  const file = join(dir, 'ai-profiles.json');
+  const state = {
+    ai: { model: 'a' } as Record<string, unknown>,
+    model: { voice: { enabled: true } } as Record<string, unknown>,
+    asr: { mode: 'local', localModel: 'D:/m/one' } as Record<string, unknown>,
+  };
+  const applied: Array<Record<string, unknown>> = [];
+  let id = 0;
+  try {
+    const service = createProfileService({
+      file,
+      readSnapshot: () => ({ ai: { ...state.ai }, model: { ...state.model }, asr: { ...state.asr } }),
+      applyAi: async (ai) => { state.ai = { ...ai }; },
+      applyModel: (model) => { state.model = { ...model }; },
+      applyAsr: (asr) => { applied.push(asr); state.asr = { ...asr }; },
+      newId: () => 'p' + String((id += 1)),
+    });
+    service.list();
+    assert.deepEqual(readProfileStore(file)?.profiles[0].asr, { mode: 'local', localModel: 'D:/m/one' });
+    await service.create('联网听写');
+    state.asr = { mode: 'remote', baseUrl: 'https://b.example/v1', model: 'whisper-y' };
+    service.snapshot();
+    assert.equal((readProfileStore(file)?.profiles[1].asr as Record<string, unknown>).mode, 'remote');
+    state.asr = { mode: 'local', localModel: 'D:/m/two' };
+    await service.switchTo('p1');
+    assert.equal(applied.at(-1)?.localModel, 'D:/m/one');
+    assert.equal(state.asr.mode, 'local');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('snapshot：把当前配置存回正在用的那一套（切回来就是它）', () => {
   const h = harness();
   try {

@@ -174,15 +174,26 @@ export async function setConfig(
   }
 }
 
-/** 把桌宠想说的话交给 DSH 本鱼（回复不在这里等，桥会在回合结束时送回气泡） */
-export async function say(url: string, text: string, timeoutMs = 20_000): Promise<boolean> {
+/**
+ * 把桌宠想说的话交给 DSH 本鱼（回复不在这里等，桥会在回合结束时送回气泡）。
+ *
+ * `images`（11-25）：本机图片的绝对路径，桥那边存进 DSH 附件仓库后作为 image 块
+ * **跟这句话同一条消息**进会话 —— 一眼看的截图 + 他随后说的话就是这么并起来的。
+ * 传了图但桥那边存不进去，话照样送到（那边只记一条 last.error）。
+ */
+export async function say(
+  url: string,
+  text: string,
+  images: readonly string[] = [],
+  timeoutMs = 20_000,
+): Promise<boolean> {
   try {
     await fetchJson(
       `${url}/say`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(images.length === 0 ? { text } : { text, images: [...images] }),
       },
       timeoutMs,
     );

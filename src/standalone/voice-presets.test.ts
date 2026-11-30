@@ -66,9 +66,13 @@ describe('嗓子四块', () => {
     assert.equal(tts.apiKey, 'sk-1');
     // 切回本地后，模型那块还在
     const back = applyPatch(cfg, { voicePick: 'tts' });
-    const presets = viewOf(back).voicePresets as Record<string, Dict>;
+    const view = viewOf(back);
+    const presets = view.voicePresets as Record<string, Dict>;
     assert.equal(presets.model?.baseUrl, 'https://api.example/v1');
-    assert.equal(presets.model?.apiKey, 'sk-1');
+    // 密钥不回显：只报「这一块填过」，值仍留在配置里
+    assert.equal(presets.model?.apiKey, undefined);
+    assert.equal((view.voicePresetKeys as Record<string, boolean>).model, true);
+    assert.equal(JSON.stringify(back).includes('sk-1'), true);
   });
 
   it('只改一块不动别块（两次保存后四块都在）', () => {

@@ -53,8 +53,8 @@ export const PIXEL_DELTA = 10;
  */
 export const CHANGE_THRESHOLD = 0.02;
 
-/** 默认看屏幕的间隔：15 秒。 */
-export const DEFAULT_INTERVAL_MS = 15_000;
+/** 默认看屏幕的间隔：60 秒（哥哥 11-28 定，与设置页的兜底值统一）。 */
+export const DEFAULT_INTERVAL_MS = 60_000;
 
 /** 默认连续几次画面没变就自动歇：10 次（本鱼 11-02 从 2 调大——2 次太短，哥哥刚觉得「陪伴没声音」它自己就停了）。 */
 export const DEFAULT_IDLE_STOP_AFTER = 10;
@@ -72,7 +72,7 @@ export const DEFAULT_PROMPT =
 export const MAX_LOOK_FAILURES = 3;
 
 export interface CompanionConfig {
-  /** 看屏幕的间隔（毫秒），默认 15000。 */
+  /** 看屏幕的间隔（毫秒），默认 60000。 */
   intervalMs?: number;
   /** 连续几次画面没变就自动关，默认 2。 */
   idleStopAfter?: number;
@@ -116,6 +116,12 @@ export interface CompanionDeps {
   log?: (message: string) => void;
   /** 陪伴配置。 */
   config?: CompanionConfig;
+  /**
+   * 开始/停止时通知宿主（传感器 owner 计数）。
+   * 只有 start()/stop() 这一层会调；tickOnce() 不碰生命周期。
+   */
+  onStart?(): void;
+  onStop?(): void;
 }
 
 /** 这一轮发生了什么。 */
@@ -317,7 +323,14 @@ export function createCompanion(deps: CompanionDeps): CompanionHandle {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (wasRunning) log('陪伴停下');
+    if (wasRunning) {
+      log('陪伴停下');
+      try {
+        deps.onStop?.();
+      } catch (error) {
+        log('onStop 出错：' + errorText(error));
+      }
+    }
   }
 
   function start(): void {
@@ -330,6 +343,11 @@ export function createCompanion(deps: CompanionDeps): CompanionHandle {
     // 与旧的 stop 划清界限：上一轮在途的拍子不许再续排/再冒泡
     generation += 1;
     log(`开始陪伴（每 ${Math.round(cfg.intervalMs / 1000)} 秒看一眼，连续 ${cfg.idleStopAfter} 次没变就歇）`);
+    try {
+      deps.onStart?.();
+    } catch (error) {
+      log('onStart 出错：' + errorText(error));
+    }
     schedule();
   }
 
@@ -365,7 +383,7 @@ export function createCompanion(deps: CompanionDeps): CompanionHandle {
         idle += 1;
         if (idle >= cfg.idleStopAfter) {
           // 旧版到线就直接关计时器：哥哥人不在/一直没动时，最省 token 的做法是停，
-          // 而不是继续每 15 秒截一张屏。这里不冒"我先歇着"的气泡——停止本身是静默副作用，
+          // 而不是继续每 60 秒截一张屏。这里不冒"我先歇着"的气泡——停止本身是静默副作用，
           // 免得测试/宿主把自动关也当成一次说话。
           log(`画面连续 ${idle} 次没变，自动停下（省点 token）`);
           stop();

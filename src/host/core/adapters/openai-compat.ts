@@ -13,6 +13,7 @@
  *  4. 图片走 data URL（本机文件由调用方读成字节），不依赖任何图床。
  */
 import type { ModelError, ModelErrorCode } from '../model-gateway';
+import { parseTokenUsage, type TokenUsage } from '../token-usage';
 
 /** 一次模型调用的失败：code 给程序判断，message 给哥哥看。 */
 export class ModelCallError extends Error {
@@ -242,15 +243,21 @@ async function postJson(
   }
 }
 
+/** 一次纯文本对话的结果：正文 + 供应商给的 usage（没有就不带）。 */
+export interface CompatChatResult {
+  text: string;
+  usage?: TokenUsage;
+}
+
 /**
- * 一次纯文本对话（无流式）。
+ * 一次纯文本对话（无流式），把真实 usage 一并带出来。
  * 桌宠的聊天/碎碎念都是"一句话"，流式没有收益，反而多一层状态机 —— 这里只要整段。
  */
-export async function compatChat(
+export async function compatChatWithUsage(
   backend: RemoteBackend,
   messages: CompatMessage[],
   options: CompatOptions = {},
-): Promise<string> {
+): Promise<CompatChatResult> {
   const json = await postJson(
     backend,
     { model: backend.model, messages, temperature: 1, stream: false },
@@ -258,7 +265,17 @@ export async function compatChat(
   );
   const text = extractText(json);
   if (!text) throw new ModelCallError('bad-response', '模型回了个空字符串');
-  return text;
+  const usage = parseTokenUsage(json);
+  return usage === undefined ? { text } : { text, usage };
+}
+
+/** 只要正文的旧口（调用方不需要 usage 时用）。 */
+export async function compatChat(
+  backend: RemoteBackend,
+  messages: CompatMessage[],
+  options: CompatOptions = {},
+): Promise<string> {
+  return (await compatChatWithUsage(backend, messages, options)).text;
 }
 
 

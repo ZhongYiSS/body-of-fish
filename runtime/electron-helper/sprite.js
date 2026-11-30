@@ -1950,9 +1950,15 @@ class PetSprite {
   reloadDesktop() {
     // 走 S.postAction：它会带上能力令牌（裸 fetch 在独立模式下是 403「请从桌宠菜单重新打开设置」，
     // 而这里只 .catch 网络错，403 是正常响应 → 静默失效，点了像没点）。
-    void S.postAction(BASE + '/reload').then((ok) => {
-      if (!ok) console.warn('[dsh-pet] 重载配置请求没成功（宿主不可达或被门禁挡了？）');
-    });
+    // 【11-25 体检】补 .catch：postAction 网络错会 reject，只挂 .then 就是 unhandled rejection，
+    // 表现是点了「重载配置」毫无反应、控制台还查不到。失败一律留日志。
+    void S.postAction(BASE + '/reload')
+      .then((ok) => {
+        if (!ok) console.warn('[dsh-pet] 重载配置请求没成功（宿主不可达或被门禁挡了？）');
+      })
+      .catch((error) => {
+        console.warn('[dsh-pet] 重载配置请求发不出去：', error && error.message ? error.message : error);
+      });
   }
 
   // 「显示位置」菜单：改**这一只**宠物的 display（仅网页/仅桌面/两者/都不）—— 写它自己的配置，
@@ -1965,9 +1971,13 @@ class PetSprite {
   setPetDisplay(display) {
     if (!display) return;
     // 同上：必须带令牌，否则 403 被当成「宿主不可达」静默吞掉。
-    void S.postAction(BASE + '/pet-display', { id: this.pet.id, display }).then((ok) => {
-      if (!ok) console.warn('[dsh-pet] 显示位置请求没成功（宿主不可达或被门禁挡了？）');
-    });
+    void S.postAction(BASE + '/pet-display', { id: this.pet.id, display })
+      .then((ok) => {
+        if (!ok) console.warn('[dsh-pet] 显示位置请求没成功（宿主不可达或被门禁挡了？）');
+      })
+      .catch((error) => {
+        console.warn('[dsh-pet] 显示位置请求发不出去：', error && error.message ? error.message : error);
+      });
   }
 
   // ═══════════════════════════════════════════════════════════════════════

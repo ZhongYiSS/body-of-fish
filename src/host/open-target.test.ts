@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url';
 const readSource = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const host = readSource('./index.ts');
+// 【11-26 模块化第 49 步】起壳的环境拼装搬去 desktop/launch.ts：形态仍由宿主判定，注入在模块里
+const launcher = readSource('./desktop/launch.ts');
 const main = readSource('../../runtime/electron-helper/main.js');
 const constants = readSource('../../runtime/electron-helper/constants.js');
 const sprite = readSource('../../runtime/electron-helper/sprite.js');
@@ -35,8 +37,12 @@ describe('「打开网站」按宿主形态自动分派', () => {
       '宿主必须用 process.versions.electron 判定形态（桌面应用以 ELECTRON_RUN_AS_NODE 跑，该字段仍在；dsh web 是纯 Node）',
     );
     assert.ok(
-      /DSH_PET_OPEN_TARGET: isDesktopHost\(\) \? 'desktop' : 'site'/.test(host),
-      'launchHelper 必须把形态注入 Helper（否则桌面宿主下仍只会打开浏览器站点）',
+      /openTarget: \(\) => \(isDesktopHost\(\) \? 'desktop' : 'site'\)/.test(host),
+      '宿主必须把形态判据交给起壳器（否则桌面宿主下仍只会打开浏览器站点）',
+    );
+    assert.ok(
+      /DSH_PET_OPEN_TARGET: deps\.openTarget\(\),/.test(launcher),
+      'launch() 必须把形态注入 Helper 环境',
     );
   });
 

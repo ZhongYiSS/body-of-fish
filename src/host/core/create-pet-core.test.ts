@@ -6,19 +6,21 @@ import { describe, it } from 'node:test';
 
 import { PollStateStore } from '../state.ts';
 import { createPetCoreRuntime, type SayOutcome } from './create-pet-core.ts';
+import { createTraceStore, type TraceStore } from './trace.ts';
 
 /** 与 readAllConfig 同形：条目名 → { pets: [...], memes: {...}, 全局开关 } */
 const CFG = {
   main: { pets: [{ id: 'main', name: '大肥鱼', size: 580, display: 'desktop' }], memes: {} },
 };
 
-function runtime(options: { gate?: (ctx: { petId: string }) => SayOutcome | null } = {}) {
+function runtime(options: { gate?: (ctx: { petId: string }) => SayOutcome | null; trace?: TraceStore } = {}) {
   const state = new PollStateStore();
   const core = createPetCoreRuntime({
     state,
     readConfig: () => CFG,
     memeDirsFor: () => [],
     ...(options.gate ? { gate: options.gate } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
   });
   return { state, core };
 }
@@ -35,6 +37,16 @@ describe('core.say', () => {
     assert.equal(sayData(state)?.text, '在的哥哥', '首尾空白会被规范化');
     assert.ok(state.read().counter > before);
     assert.equal(sayData(state)?.duration !== undefined, true, 'duration 写生效值');
+  });
+
+  it('S0：写气泡经唯一 store，trace 记 core.broadcast', () => {
+    const trace = createTraceStore();
+    const { state, core } = runtime({ trace });
+    assert.deepEqual(core.say({ petId: 'main', text: '在' }), { ok: true });
+    assert.equal(sayData(state)?.text, '在');
+    assert.equal(trace.count('say.write', 'core.broadcast'), 1);
+    assert.equal(trace.count('say.write', 'host.chat'), 0);
+    assert.match(trace.format(8), /say\.write path=core\.broadcast count=1/);
   });
 
   it('空文本直接拒，且**不碰**状态（不为必然失败的请求写叶子）', () => {
