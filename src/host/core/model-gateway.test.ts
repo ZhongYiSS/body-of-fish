@@ -74,7 +74,7 @@ describe('model-gateway 契约', () => {
           kind: 'local',
           endpoint: 'http://127.0.0.1:9880',
           protocol: 'sovits',
-          refAudioPath: 'D:/AI/GPT-SoVITS/_ref.wav',
+          refAudioPath: 'C:/fixtures/ref.wav',
         }),
       ),
       null,

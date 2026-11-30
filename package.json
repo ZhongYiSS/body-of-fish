@@ -1,6 +1,6 @@
 {
   "name": "body-of-fish",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "本鱼陪伴（Body of Fish）：吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。",
   "icon": "assets/logo.png",
   "keywords": [
@@ -165,7 +165,6 @@
       "main": "packaging/electron-main.cjs"
     },
     "electronVersion": "43.3.0",
-    "electronDist": "C:/Users/hb109/.dsh/electron",
     "win": {
       "icon": "assets/icon.ico",
       "target": [

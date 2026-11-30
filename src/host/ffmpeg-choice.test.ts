@@ -1,9 +1,9 @@
 /**
  * ffmpeg-choice.test.ts —— 抓屏引擎「不许再把没有 ddagrab 的那份写死」。
  *
- * 为什么要有这组测试（11-19 m30590 真事）：`watchFfmpeg()` 曾经硬编码
- * `D:\AI\GPT-SoVITS\ffmpeg.exe`，而那份**没有编 ddagrab**；陪伴抓屏连着三次
- * `No such filter: 'ddagrab'` 之后按「三次没起来」自动停 —— 哥哥看到的就是
+ * 为什么要有这组测试（11-19 m30590 真事）：`watchFfmpeg()` 曾经硬编码过一份
+ * **没有编 ddagrab** 的 ffmpeg；陪伴抓屏连着三次
+ * `No such filter: 'ddagrab'` 之后按「三次没起来」自动停 —— 用户看到的就是
  * 「打开陪伴，过一会儿它自己关了」，日志里一句人话都没有。
  *
  * 这组断言只钉三件事：

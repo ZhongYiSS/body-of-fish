@@ -25,8 +25,8 @@
 /**
  * 抓屏输入：`-f lavfi -i ddagrab=0:framerate=N`（不传 fps 就是它自己的默认节奏）。
  *
- * 【汐儿 · 11-19 m30590】`useDda=false` 时退回 gdigrab。哥哥机器上 `watchFfmpeg()`
- * 曾经硬编码 `D:\AI\GPT-SoVITS\ffmpeg.exe`，那份**没有 ddagrab**（`-filters` 里查不到），
+ * 【汐儿 · 11-19 m30590】`useDda=false` 时退回 gdigrab。`watchFfmpeg()` 曾经硬编码过
+ * 一份**没有 ddagrab** 的 ffmpeg（`-filters` 里查不到），
  * 结果陪伴抓屏连着三次 `No such filter: 'ddagrab'` 直接自动停。能不能用由 `capture.ts`
  * 的 `hasDdagrab()` 探测，这里只按开关拼参数。
  */

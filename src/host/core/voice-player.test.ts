@@ -42,7 +42,7 @@ test('命令格式：PLAY|路径|音量|token|时长', () => {
 });
 
 test('没预热就没就绪；dispose 幂等', () => {
-  const player = createVoicePlayer({ dir: 'D:/AI/存档/临时/probe/voice-test' });
+  const player = createVoicePlayer({ dir: 'C:/fixtures/voice-test' });
   assert.equal(player.ready, false, '没 warm 之前不许说就绪');
   player.dispose();
   player.dispose();

@@ -34,18 +34,16 @@ import { ddaInput, ddaVf } from './capture-source';
 /**
  * 【汐儿 · 11-19 m30590】抓屏引擎自己挑：**必须有 ddagrab**。
  *
- * 为什么会出事：`watchFfmpeg()` 以前硬编码 `D:\AI\GPT-SoVITS\ffmpeg.exe`，那份没编
+ * 为什么会出事：`watchFfmpeg()` 以前硬编码过一份没有 ddagrab 的 ffmpeg，
  * ddagrab（`-filters` 查不到），于是陪伴抓屏三次 `No such filter: 'ddagrab'` 之后
- * 自己按「连着三次没起来」停下——哥哥看到的就是「打开陪伴过一会儿它自己关了」。
+ * 自己按「连着三次没起来」停下——用户看到的就是「打开陪伴过一会儿它自己关了」。
  *
  * 现在：按候选顺序找第一份**带 ddagrab** 的；一份都没有才退回「存在的那份 + gdigrab」。
  * 探测结果缓存，只在第一次调用时跑一次 `ffmpeg -filters`（约 30~80ms）。
  */
 const FFMPEG_CANDIDATES: readonly string[] = [
   process.env.DSH_PET_FFMPEG?.trim() ?? '',
-  'D:\\AI\\RVC\\工具\\ffmpeg\\ffmpeg.exe',
   join(homedir(), '.dsh', 'tools', 'ffmpeg', 'bin', 'ffmpeg.exe'),
-  'D:\\AI\\GPT-SoVITS\\ffmpeg.exe',
   'ffmpeg',
 ].filter((item) => item !== '');
 

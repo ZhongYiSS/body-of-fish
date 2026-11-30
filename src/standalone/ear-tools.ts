@@ -40,15 +40,9 @@ export interface EarToolsDeps {
   script?: string;
 }
 
-const PYTHON_FALLBACKS = [
-  'D:/AI/GPT-SoVITS/.venv/Scripts/python.exe',
-  'python',
-];
+const PYTHON_FALLBACKS = ['python'];
 
-const SCRIPT_FALLBACKS = [
-  'D:/AI/工具箱/听.py',
-  '听.py',
-];
+const SCRIPT_FALLBACKS = ['听.py'];
 
 function firstExisting(paths: string[]): string | undefined {
   return paths.find((p) => p !== '' && existsSync(p));

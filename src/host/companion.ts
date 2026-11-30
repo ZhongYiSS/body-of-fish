@@ -7,7 +7,7 @@
  *   定时截图 → 缩到 64×36 灰度算指纹 → 和上一张比 → 变了才看图说 1–3 句
  *   → 冒气泡 +（可选）配表情包 →（可选）出声 → 连续几次没变就自己关。
  *
- * 和旧版最大的区别：旧版靠 `POST /dsh-pet-7340/broadcast`、`D:\AI\工具箱\识图.py`、
+ * 和旧版最大的区别：旧版靠 `POST /dsh-pet-7340/broadcast`、外部识图脚本、
  * `说话.py` + `ffmpeg.exe` 这些**脚本和 HTTP 回环**往外走；新版把所有副作用（截屏、识图、
  * 冒泡、出声、放音、挑表情）都变成 `CompanionDeps` 里注入的函数，自己**不碰网络、不碰文件**
  * （默认的截屏/放音实现除外，它们只在调用方不注入时兜底）。这样宿主可以把它接到
@@ -152,8 +152,8 @@ export interface CompanionHandle {
  * 为什么直接缩到 64×36：指纹只需要 2304 字节，原图不进内存；识图那张高清图由
  * 调用方在包装 `look` 时另截（网关的 eyes.look 收的是图片字节，不是 64×36 灰度）。
  *
- * 默认找 `D:\AI\GPT-SoVITS\ffmpeg.exe`（家里一直用的那套）；可用环境变量
- * `DSH_PET_FFMPEG` 覆盖成别的路径。**测试不要调用它**——一律注入假的 `capture`。
+ * 默认交给 `capture.ts` 的 `resolvedFfmpeg()`（读 DSH_PET_FFMPEG / 常见安装位置 / PATH）。
+ * **测试不要调用它**——一律注入假的 `capture`。
  */
 export function defaultCapture(): Promise<Uint8Array> {
   // 【11-19 截屏收口】抓屏只剩 `capture.ts` 一份实现：这里只管挑 ffmpeg 和校验长度。

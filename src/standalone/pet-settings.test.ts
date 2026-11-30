@@ -350,21 +350,21 @@ test('声音协议：sovits 的参考音写进 model.tts，切回 openai 就清�
     voiceMode: 'local',
     voiceEndpoint: 'http://127.0.0.1:9880',
     voiceProtocol: 'sovits',
-    voiceRefAudio: 'D:/AI/GPT-SoVITS/_ref.wav',
+    voiceRefAudio: 'C:/fixtures/ref.wav',
     voicePromptText: '哥哥，我是本鱼',
   });
   const tts = (on.model as Record<string, Record<string, unknown>>).tts;
   assert.equal(tts.enabled, true);
   assert.equal(tts.kind, 'local');
   assert.equal(tts.protocol, 'sovits');
-  assert.equal(tts.refAudioPath, 'D:/AI/GPT-SoVITS/_ref.wav');
+  assert.equal(tts.refAudioPath, 'C:/fixtures/ref.wav');
   assert.equal(tts.promptText, '哥哥，我是本鱼');
   assert.equal(tts.speedFactor, 1);
 
   // 读回来：页面要能看到刚才填的三个字段
   const view = viewOf(on as never);
   assert.equal(view.voiceProtocol, 'sovits');
-  assert.equal(view.voiceRefAudio, 'D:/AI/GPT-SoVITS/_ref.wav');
+  assert.equal(view.voiceRefAudio, 'C:/fixtures/ref.wav');
   assert.equal(view.voicePromptText, '哥哥，我是本鱼');
 
   // 切回标准接口 → sovits 专有字段不许留在配置里

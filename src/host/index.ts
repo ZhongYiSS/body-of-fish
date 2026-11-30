@@ -1450,8 +1450,8 @@ export function apply(ctx: any): void {
   // **故意不往 DSH 会话里贴图**：一张 798×462 拼图约 173KB base64，
   // 攒到 DSH 的 20MiB 上限就会把历史里的老图永久换成路径占位，
   // 前缀缓存从那一张往后全废（社区实测每省略一张后面十几万 token 重算）。
-  // 【汐儿 · 11-19 m30590】以前这里写死 `D:\AI\GPT-SoVITS\ffmpeg.exe`，那份**没有 ddagrab**，
-  // 陪伴抓屏连着三次 `No such filter: 'ddagrab'` 后自动停（哥哥：打开陪伴过一会儿它自己关了）。
+  // 【汐儿 · 11-19 m30590】以前这里写死过一份**没有 ddagrab** 的 ffmpeg，
+  // 陪伴抓屏连着三次 `No such filter: 'ddagrab'` 后自动停（用户：打开陪伴过一会儿它自己关了）。
   // 现在交给 `capture.ts` 的 `resolvedFfmpeg()`：按候选顺序挑第一份真带 ddagrab 的。
   const watchFfmpeg = (): string | undefined => resolvedFfmpeg();
   // —— v2（本鱼 · 11-09 晚）：**出图 ≠ 说话** ——

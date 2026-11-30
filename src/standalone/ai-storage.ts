@@ -46,7 +46,7 @@ function configPath(home: string): string {
   const directory = dataDirIn(home);
   if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
   // 目录本身允许是 junction/符号链接：用户把 $DSH_HOME 挪到别的盘再留个 junction 是常见做法
-  // （本机 C:\Users\hb109\.dsh\dsh-pet 就是 junction → D:\AI\...），一律拒绝会让独立模式
+  // （用户把 $DSH_HOME 挪到别的盘再留个 junction 是常见做法），一律拒绝会让独立模式
   // 在启动第一步就失败（Cannot securely load standalone AI settings.）且看不到任何窗口。
   // 安全边界改成：解析到真实路径后必须是目录；文件本身仍然不许是链接（见 readAiSettings）。
   const info = statSync(directory);

@@ -102,7 +102,7 @@ describe('pruneDir：按计划真删（只动指定扩展名）', () => {
   });
 
   test('目录不存在 → 静默返回 0（第一次跑没有目录很正常）', async () => {
-    const result = await pruneDir('D:/AI/存档/临时/绝不存在-' + Date.now(), {
+    const result = await pruneDir('C:/fixtures/绝不存在-' + Date.now(), {
       now: Date.now(),
       keepDays: 1,
       maxBytes: 0,

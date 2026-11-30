@@ -85,7 +85,7 @@ describe('toConfigSection（回写）', () => {
         kind: 'local',
         endpoint: 'http://127.0.0.1:9880',
         protocol: 'sovits',
-        refAudioPath: 'D:/AI/GPT-SoVITS/_ref.wav',
+        refAudioPath: 'C:/fixtures/ref.wav',
         promptText: '哥哥，我是本鱼',
         speedFactor: 1.1,
       },
@@ -98,7 +98,7 @@ describe('toConfigSection（回写）', () => {
     assert.deepEqual(round, config);
     const section = toConfigSection(config);
     assert.equal(section.tts.protocol, 'sovits');
-    assert.equal(section.tts.refAudioPath, 'D:/AI/GPT-SoVITS/_ref.wav');
+    assert.equal(section.tts.refAudioPath, 'C:/fixtures/ref.wav');
     assert.equal(section.tts.speedFactor, 1.1);
     assert.equal(section.vision.protocol, undefined);
   });

@@ -1,5 +1,5 @@
 /**
- * 「听」：全局热键 Alt+T → 拉起/驱动 D:\AI\工具箱\听.py。
+ * 「听」：全局热键 Alt+T → 拉起/驱动外部听写脚本（路径由 DSH_PET_EAR_SCRIPT 指定）。
  *
  * 为什么热键在桌宠这一层：Electron 的 globalShortcut 是唯一能全局收键的地方
  * （渲染进程只在窗口聚焦时收得到键，关着窗就废了）。所以主进程只做两件事：
@@ -15,9 +15,11 @@
 const { spawn } = require('node:child_process');
 const { existsSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 
-const PYTHON = (process.env.DSH_PET_PYTHON || 'D:\\AI\\GPT-SoVITS\\.venv\\Scripts\\python.exe').trim();
-const SCRIPT = (process.env.DSH_PET_EAR_SCRIPT || 'D:\\AI\\工具箱\\听.py').trim();
+/** 不写死本机路径：默认用 PATH 里的 python，脚本由 DSH_PET_EAR_SCRIPT 指定。 */
+const PYTHON = (process.env.DSH_PET_PYTHON || 'python').trim() || 'python';
+const SCRIPT = (process.env.DSH_PET_EAR_SCRIPT || '').trim();
 const HOTKEY = 'Alt+T';
 /** 「看一眼」的默认热键（10-29 加）：和「听」一样可在设置页改 */
 const PEEK_HOTKEY = 'Alt+G';
@@ -30,7 +32,8 @@ const STATUS_FILE = path.join(LOG_DIR, 'ear-status.json');
 const EVENT_LOG = path.join(LOG_DIR, 'ear.log');
 /** 热键改在哪：设置页写的就是这个文件（陪伴插件的 companion.json）；测的时候可用 env 换掉 */
 const CONFIG_FILE =
-  process.env.DSH_PET_EAR_CONFIG || 'C:\\Users\\hb109\\.dsh\\plugins\\dsh-pet-extras\\companion.json';
+  process.env.DSH_PET_EAR_CONFIG ||
+  path.join(os.homedir(), '.dsh', 'plugins', 'dsh-pet-extras', 'companion.json');
 /** 多久看一眼设置页有没有改热键 */
 const HOTKEY_POLL_MS = 5000;
 
@@ -184,8 +187,14 @@ function handleLine(line) {
 
 function ensureDaemon() {
   if (child) return true;
-  if (!existsSync(PYTHON)) {
+  // 绝对路径才做存在检查；命令名（python/python3）交给 spawn 报错，不能拿 existsSync 误判成不存在。
+  const pythonIsPath = path.isAbsolute(PYTHON) || /[\\/]/u.test(PYTHON);
+  if (pythonIsPath && !existsSync(PYTHON)) {
     log('找不到 python：' + PYTHON);
+    return false;
+  }
+  if (!SCRIPT) {
+    log('没有配置听脚本：请把 DSH_PET_EAR_SCRIPT 指向听.py');
     return false;
   }
   if (!existsSync(SCRIPT)) {

@@ -651,7 +651,7 @@ export function apply(ctx) {
 
   function debugSummary(text) {
     try {
-      // 【11-03 哥哥发现】老路径 D:\AI\桌宠 已被搬家，这里再硬写会把空目录又建出来；跟着运行时文件走。
+      // 【11-03】老版本路径已废弃，这里再硬写会把空目录又建出来；跟着运行时文件走。
       const dir = bridgeLogDir()
       fs.mkdirSync(dir, { recursive: true })
       const line = `${new Date().toISOString()} chars=${text.length} head=${text.slice(0, 120).replace(/\s+/g, ' ')} | tail=${text.slice(-120).replace(/\s+/g, ' ')}\n`

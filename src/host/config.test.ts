@@ -1277,8 +1277,8 @@ describe('readAllConfig —— 听写 asr（11-29 实际坏过：页面写了、
   test('用户层 asr 原样带出', () => {
     const asr = {
       mode: 'local',
-      localRoot: 'D:/AI/GPT-SoVITS/models',
-      localModel: 'D:/AI/GPT-SoVITS/models/whisper-medium',
+      localRoot: 'C:/fixtures/models',
+      localModel: 'C:/fixtures/models/whisper-medium',
       baseUrl: 'http://127.0.0.1:3101/v1',
       model: 'whisper-test',
       apiKey: 'test-key',
