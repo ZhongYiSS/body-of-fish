@@ -7,12 +7,12 @@
  * 于是「不出声就立刻写气泡」「合成失败要把字补上」「播放失败也要补字」都能用假对象钉住。
  */
 import { createCompanion, type CompanionDeps, type CompanionHandle } from '../companion';
-import { companionLook, type CompanionAsk, type CompanionLookDeps } from '../see/companion-look';
+import { companionLook, type CompanionAsk } from '../see/companion-look';
 import type { LateBubble } from '../voice/late';
 import { estimateBubbleMs } from '../voice/bubble-time';
 import type { CompanionCreateContext } from './run';
 
-/** 现在这一刻的屏幕：窗口名 + 现况行（提示词与「按住等他说句话」都要） */
+/** 现在这一刻的屏幕：窗口名 + 现况行 */
 export interface LiveNow {
   title: string;
   line: string;
@@ -41,8 +41,6 @@ export interface CompanionWiringDeps {
     ready(): { ready: boolean; reason?: string };
     look(shot: string, windowTitle: string): Promise<{ text: string }>;
   };
-  /** 按住这一眼等他说句话（look.holdForSpeech）；按住返回 true */
-  hold: CompanionLookDeps<LiveNow>['hold'];
   /** 交给 DSH 会话（开着就不自己说了）；true = 这一拍由会话说 */
   handoff(description: string, shot?: string): Promise<boolean>;
   /** 用她的语气说一句（走嗓子仲裁） */
@@ -118,7 +116,6 @@ export function createCompanionFactory(
             merged: () => deps.eyes.merged(),
             eyesReady: () => deps.eyes.ready(),
             eyesLook: (image, windowTitle) => deps.eyes.look(image, windowTitle),
-            hold: deps.hold,
             handoff: (description, shotPath) => deps.handoff(description, shotPath),
             speak: (description, liveNow, shotPath) => deps.speakAbout(description, liveNow, shotPath),
             system: (liveNow) => deps.system(liveNow),

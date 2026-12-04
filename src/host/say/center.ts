@@ -74,7 +74,7 @@ export interface ClipRequest {
   tailImage?: { image: string; delayMs: number };
 }
 
-export type SpeakInterruptReason = 'manual' | 'stuck' | 'shutdown';
+export type SpeakInterruptReason = 'manual' | 'user-input' | 'stuck' | 'shutdown';
 
 export interface SpeakCenterDeps {
   now?(): number;
@@ -237,6 +237,16 @@ export function createSpeakCenter(deps: SpeakCenterDeps): SpeakCenter {
     },
     onDrop: (spec, outcome, reason) => {
       deps.drop(spec, outcome, reason);
+    },
+    preempt: (spec, next) => {
+      // 顶掉正在念的：先收声音和它挂着的气泡/尾巴，别让旧话拖到新话上。
+      for (const timer of tailTimers) clearTimeout(timer);
+      tailTimers.clear();
+      deps.stopLoud();
+      const bubbleSource = spec.bubbleSource ?? (spec.source === 'companion' || spec.source === 'look' ? 'companion' : 'chat');
+      deps.clearBubble(spec.petId, bubbleSource);
+      deps.issue(`preempt key=${spec.key} by=${next.key} priority=${next.priority} reason=newer`);
+      deps.note(`preempt key=${spec.key} by=${next.key} priority=${next.priority} reason=newer`);
     },
     carry: (text) => {
       deps.carry(text);

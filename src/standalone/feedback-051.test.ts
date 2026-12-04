@@ -48,10 +48,10 @@ test('「正在偷看」不再往主气泡写：状态只走副气泡【在看�
     .filter((line) => !line.trim().startsWith('//') && !line.trim().startsWith('*'))
     .join('\n');
   // 11-17 m24756：主气泡只装她说的话。「本鱼正在偷看…」是状态，已删除，
-  // 改由 watchSheet 里的 pushHint('watch', '【在看】', 'task') 表达。
+  // 改由 watchOn()（内部 pushHint('watch', '【在看】', 'task')）表达。
   assert.ok(!code.includes("statusBubble('本鱼正在偷看…'"), '主气泡不许再写「正在偷看」');
-  assert.ok(code.includes("pushHint('watch', '【在看】', 'task')"), '状态要落到副气泡');
-  assert.ok(code.includes("dropHint('watch')"), '看完要及时撤');
+  assert.ok(code.includes("pushHint('watch', '【在看】', 'task'"), '状态要落到副气泡');
+  assert.ok(code.includes('watchOff('), '看完要及时撤');
   assert.ok(code.includes("dropHint('status')"), '失败提示（识图失败这类）仍要能撤');
 });
 

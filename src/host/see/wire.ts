@@ -27,6 +27,8 @@ export interface SpeakAboutAsk {
   images: unknown[];
   /** 截图路径（有值 = 让模型直接看图） */
   shotPath: string | undefined;
+  /** 这一问归哪个「想」会话：手动一眼看用 look，陪伴用 screen */
+  session?: 'screen' | 'look';
 }
 
 export interface SpeakAboutDeps {
@@ -65,7 +67,6 @@ export function createSpeakAbout(
   shot?: string,
 ) => Promise<{ ok: boolean; message?: string }> {
   return async (description, live, reason, shot) => {
-    void reason; // 缘由一律按 look 写（理由见 mind/speak-screen.ts 文件头）
     const found = deps.findMain();
     if (found === undefined) return { ok: false, message: '找不到桌宠配置' };
     const pool = deps.poolFor(found);
@@ -77,7 +78,16 @@ export function createSpeakAbout(
           // 刚看到的那张图本身就是这次的话头；图块怎么塞给模型由宿主决定
           const images = shotPath === undefined ? [] : await deps.imageParts(shotPath);
           const history = await deps.history();
-          const req = { system, question, pool, images, shotPath, history };
+          const req = {
+            system,
+            question,
+            pool,
+            images,
+            shotPath,
+            history,
+            // 手动一眼看不能被陪伴 tick 顶掉：两路用不同的「想」会话
+            session: reason === 'look' ? ('look' as const) : ('screen' as const),
+          };
           deps.onAsk?.(req);
           return deps.ask(found, req);
         },

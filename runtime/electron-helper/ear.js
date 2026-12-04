@@ -19,10 +19,15 @@ const os = require('node:os');
 
 /** 不写死本机路径：默认用 PATH 里的 python，脚本由 DSH_PET_EAR_SCRIPT 指定。 */
 const PYTHON = (process.env.DSH_PET_PYTHON || 'python').trim() || 'python';
-const SCRIPT = (process.env.DSH_PET_EAR_SCRIPT || '').trim();
+const BUNDLED_SCRIPT = path.join(__dirname, '..', 'ear.py');
+const SCRIPT = (process.env.DSH_PET_EAR_SCRIPT || (existsSync(BUNDLED_SCRIPT) ? BUNDLED_SCRIPT : '')).trim();
 const HOTKEY = 'Alt+T';
 /** 「看一眼」的默认热键（10-29 加）：和「听」一样可在设置页改 */
 const PEEK_HOTKEY = 'Alt+G';
+/** Alt+G 双态：短按截图，按住 >=300ms 才开录（11-30 定） */
+const G_HOLD_MS = 300;
+/** 按住不放最多 30 秒；keyup 丢了也不会一直挂在录音上 */
+const G_WATCHDOG_MS = 30_000;
 /** 「说一句」的默认热键（10-30 加）：等价于点右键菜单「声音 → 说一句」 */
 const SAY_HOTKEY = 'Alt+S';
 /** 装好/失败都写一份状态：helper 的 stdout 走宿主管道、看不到，落盘才验得了 */
@@ -161,6 +166,11 @@ function handleLine(line) {
     // 以前只有 ASR 出字（text）才切，中间那几秒一直挂在【在听】。
     log('停止录音，等她出字');
     reportEarPhase('think');
+    return;
+  }
+  if (event.event === 'rec-cancel') {
+    log('丢掉这段录音');
+    reportEarPhase('idle');
     return;
   }
   if (event.event === 'text') {
@@ -355,6 +365,47 @@ async function peek() {
   await triggerMenu(label, 'peek');
 }
 
+/**
+ * Alt+G 按下去：先把这一眼截下来存到宿主，短按 /look-now、长按语音 /chat 共用。
+ * 这里不等结果，keyup 时短按会等它；长按由 听.py 转写后走 /chat，宿主自己等。
+ */
+async function captureLook() {
+  try {
+    const res = await fetch(petBase() + '/look-capture?pet=main', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(process.env.DSH_PET_API_TOKEN ? { 'x-dsh-pet-token': process.env.DSH_PET_API_TOKEN } : {}),
+      },
+      body: '{}',
+    });
+    const text = await res.text();
+    appendEvent('g-shot', res.status + ' ' + String(text || '').slice(0, 120));
+  } catch (e) {
+    appendEvent('g-shot-error', e && e.message ? e.message : String(e));
+  }
+}
+
+/**
+ * Alt+G 短按：打 /look-now，用 keydown 存下的那张看一眼，不等语音。
+ */
+async function lookNow() {
+  try {
+    const res = await fetch(petBase() + '/look-now?pet=main&held=1', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(process.env.DSH_PET_API_TOKEN ? { 'x-dsh-pet-token': process.env.DSH_PET_API_TOKEN } : {}),
+      },
+      body: '{}',
+    });
+    const text = await res.text();
+    appendEvent('g-tap-look', res.status + ' ' + String(text || '').slice(0, 120));
+  } catch (e) {
+    appendEvent('g-tap-look-error', e && e.message ? e.message : String(e));
+  }
+}
+
 /** 按住键的自动重复也丢一份（和 peek 同一套去重，各算各的） */
 let lastSayAt = 0;
 let sayFired = false;
@@ -381,6 +432,197 @@ async function saySomething() {
   } catch (e) {
     appendEvent('say-error', e && e.message ? e.message : String(e));
   }
+}
+
+/** Alt+G 当前状态：idle / down（还没到 300ms）/ hold（已开录） */
+let gState = 'idle';
+let gTimer = null;
+let gWatchdog = null;
+let gRecording = false;
+/** keydown 那张截图的请求；短按要等它落地再去 /look-now */
+let gShotPromise = null;
+
+function clearGTimers() {
+  if (gTimer) {
+    clearTimeout(gTimer);
+    gTimer = null;
+  }
+  if (gWatchdog) {
+    clearTimeout(gWatchdog);
+    gWatchdog = null;
+  }
+}
+
+/**
+ * keydown 立刻开录；300ms 只用来判定长按。
+ * 听.py 冷启约 0.5 秒，原来到 300ms 才拉，实测 0.8 秒的按住会松手后才 rec-start，开头整段丢。
+ */
+function startGHold() {
+  if (!ensureDaemon()) return;
+  if (!child || !child.stdin || !child.stdin.writable) {
+    log('Alt+G 按住：听.py 管道没准备好');
+    return;
+  }
+  try {
+    child.stdin.write('start\n');
+    gRecording = true;
+    appendEvent('g-hold', 'rec');
+  } catch (e) {
+    log('Alt+G 按住：写 start 失败：' + (e && e.message ? e.message : String(e)));
+    gRecording = false;
+    child = null;
+    return;
+  }
+  gWatchdog = setTimeout(() => {
+    appendEvent('g-watchdog', 'stop');
+    endGHold('watchdog');
+  }, G_WATCHDOG_MS);
+}
+
+/** 短按：让 听.py 停录并丢掉这一小段，不进转写也不发聊天 */
+function cancelGHold(why) {
+  clearGTimers();
+  if (gRecording) {
+    try {
+      if (child && child.stdin && child.stdin.writable) child.stdin.write('cancel\n');
+    } catch (e) {
+      log('Alt+G 短按：写 cancel 失败：' + (e && e.message ? e.message : String(e)));
+    }
+    appendEvent('g-cancel', why);
+  }
+  gRecording = false;
+  gState = 'idle';
+}
+
+/** keydown 立刻开录；300ms 到点后只改成长按状态。 */
+function onGHookDown() {
+  if (gState !== 'idle') return;
+  gState = 'down';
+  appendEvent('g-down', '');
+  stopLoudNow();
+  clearGTimers();
+  gShotPromise = captureLook();
+  startGHold();
+  gTimer = setTimeout(() => {
+    gTimer = null;
+    if (gState !== 'down') return;
+    gState = 'hold';
+    appendEvent('g-hold', 'start');
+  }, G_HOLD_MS);
+}
+
+/** 松手/超时：正在录就写 stop；不在这里做转写，听.py 自己走 */
+function endGHold(why) {
+  clearGTimers();
+  if (gRecording) {
+    try {
+      if (child && child.stdin && child.stdin.writable) child.stdin.write('stop\n');
+    } catch (e) {
+      log('Alt+G 松手：写 stop 失败：' + (e && e.message ? e.message : String(e)));
+    }
+    appendEvent('g-hold', 'stop ' + why);
+  }
+  gRecording = false;
+  gState = 'idle';
+}
+
+/** keyup：没到 300ms 就是短按截图；到了就是停录 */
+function onGHookUp() {
+  if (gState === 'idle') return;
+  if (gState === 'down') {
+    cancelGHold('tap');
+    appendEvent('g-tap', 'look');
+    const shot = gShotPromise;
+    gShotPromise = null;
+    void (async () => {
+      if (shot) await shot.catch(() => undefined);
+      await lookNow();
+    })();
+    return;
+  }
+  endGHold('up');
+}
+
+/**
+ * 起 PowerShell 低层键盘钩子（keyhook.ps1）。
+ *
+ * 为什么不用 globalShortcut：Electron 只给 keydown 不给 keyup，分不出「点一下」和「按住」。
+ * 为什么用 PowerShell + Add-Type：不引原生 npm 依赖，打包时不用重编；ps1 在 app.asar 里
+ * PowerShell 打不开，所以先读出来写进 LOG_DIR 再执行。钩子只观察、不吞键。
+ */
+function startGHook(out, onExit) {
+  let scriptPath = '';
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    scriptPath = path.join(LOG_DIR, 'keyhook.ps1');
+    writeFileSync(scriptPath, readFileSync(path.join(__dirname, 'keyhook.ps1')));
+  } catch (e) {
+    out('Alt+G 钩子脚本落盘失败：' + (e && e.message ? e.message : String(e)));
+    return { active: () => false, dispose: () => {} };
+  }
+  const ps = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+  let proc;
+  try {
+    proc = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    out('Alt+G 钩子起不来：' + (e && e.message ? e.message : String(e)));
+    return { active: () => false, dispose: () => {} };
+  }
+  let alive = true;
+  let stopping = false;
+  let notified = false;
+  const notifyExit = (why) => {
+    if (stopping || notified) return;
+    notified = true;
+    alive = false;
+    appendEvent('g-hook-exit', why);
+    out('Alt+G 钩子退出（' + why + '），退回单按看一眼');
+    onExit();
+  };
+  const feed = (chunk) => {
+    for (const line of String(chunk).split(/\r?\n/)) {
+      const msg = line.trim();
+      if (msg === 'ready') {
+        appendEvent('g-hook-ready', String(proc.pid));
+      } else if (msg === 'down') {
+        onGHookDown();
+      } else if (msg === 'up') {
+        onGHookUp();
+      } else if (msg.startsWith('hook-failed') || msg.startsWith('fatal:')) {
+        appendEvent('g-hook-error', msg);
+      }
+    }
+  };
+  proc.stdout.setEncoding('utf8');
+  proc.stderr.setEncoding('utf8');
+  proc.stdout.on('data', feed);
+  proc.stderr.on('data', feed);
+  proc.on('error', (e) => {
+    appendEvent('g-hook-error', e && e.message ? e.message : String(e));
+    notifyExit('error');
+  });
+  proc.on('exit', (code) => {
+    appendEvent('g-hook-exit', String(code));
+    notifyExit(String(code));
+  });
+  return {
+    active: () => alive,
+    dispose: () => {
+      stopping = true;
+      clearGTimers();
+      if (gRecording) endGHold('dispose');
+      try {
+        proc.kill();
+      } catch {
+        /* 已经退了 */
+      }
+    },
+  };
 }
 
 /**
@@ -417,6 +659,8 @@ function installEar(opts) {
   ];
   for (const slot of slots) slot.current = null;
   let timer = null;
+  /** Alt+G 的键盘钩子；起不来就退回 globalShortcut 单按看一眼 */
+  let hook = null;
   const bind = (slot, accelerator) => {
     if (!accelerator) return false;
     // 每次按键都留一行证据：哥哥说"按了没反应"时，先看是键没触发还是触发了但动作失败
@@ -441,9 +685,9 @@ function installEar(opts) {
       hotkey: slots[0].current,
       requested: want.ear,
       registered: Boolean(slots[0].current),
-      peekHotkey: slots[1].current,
+      peekHotkey: hook && hook.active() ? want.peek : slots[1].current,
       peekRequested: want.peek,
-      peekRegistered: Boolean(slots[1].current),
+      peekRegistered: Boolean(hook && hook.active()) || Boolean(slots[1].current),
       sayHotkey: slots[2].current,
       sayRequested: want.say,
       sayRegistered: Boolean(slots[2].current),
@@ -454,8 +698,28 @@ function installEar(opts) {
       scriptExists: existsSync(SCRIPT),
     });
 
+  /** 起 Alt+G 钩子；失败/退出回调里补回旧的 globalShortcut 单按行为 */
+  const startHook = () => {
+    hook = startGHook(out, () => {
+      const acc = readHotkeys().peek;
+      if (bind(slots[1], acc)) {
+        slots[1].current = acc;
+        out('Alt+G 退回单按看一眼：' + acc);
+      }
+      report(readHotkeys());
+    });
+  };
+
   const want = readHotkeys();
+  startHook();
+  if (hook && hook.active()) {
+    slots[1].current = want.peek;
+  } else if (bind(slots[1], want.peek)) {
+    slots[1].current = want.peek;
+  }
   for (const slot of slots) {
+    // peek 交给 Alt+G 钩子；钩子失败时 onExit 会补 globalShortcut
+    if (slot.key === 'peek') continue;
     const acc = want[slot.key];
     if (bind(slot, acc)) {
       slot.current = acc;
@@ -466,11 +730,16 @@ function installEar(opts) {
   }
   report(want);
 
+  // 先把耳朵常驻拉起来：第一次按住 Alt+G 不要等 python 冷启动
+  ensureDaemon();
+
   // 设置页改了就自己跟上：每 5 秒看一眼 companion.json 里的 earHotkey / peekHotkey
   timer = setInterval(() => {
     const next = readHotkeys();
     let changed = false;
     for (const slot of slots) {
+      // Alt+G 由钩子按 keydown/keyup 自己分；钩子活着时不注册/轮询 globalShortcut
+      if (slot.key === 'peek' && hook && hook.active()) continue;
       const acc = next[slot.key];
       if (acc === slot.current) continue;
       changed = true;
@@ -504,6 +773,7 @@ function installEar(opts) {
     dispose: () => {
       if (timer) clearInterval(timer);
       timer = null;
+      if (hook) hook.dispose();
       for (const slot of slots) {
         try {
           if (slot.current) shortcuts.unregister(slot.current);

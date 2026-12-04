@@ -10,6 +10,7 @@ import { publicSettings, validateSettings } from './settings';
 import type { StandaloneSettingsService } from './settings';
 import { settingsPage, settingsScript, settingsStyle } from './settings-page';
 import { petSettingsPage, petSettingsScript, petSettingsStyle } from './pet-settings-page';
+import { setupPage, setupScript, setupStyle } from './setup-page';
 import { PetConfigConflictError, PetConfigUnreadableError } from './pet-settings';
 import type { ProfileService } from './ai-profiles';
 import type { EarTools } from './ear-tools';
@@ -21,7 +22,8 @@ export const PORT_SCAN_LIMIT = 25;
 /** 独立模式「桌宠外观与行为」设置的最小接口面（实现见 ./pet-settings） */
 export interface StandalonePetSettingsService {
   getSettings(): unknown;
-  saveSettings(input: unknown): Promise<unknown>;
+  /** `reload: false` 只落盘、不重启桌面（首次向导用） */
+  saveSettings(input: unknown, options?: { reload?: boolean }): Promise<unknown>;
 }
 
 export interface StandaloneServerOptions {
@@ -216,7 +218,8 @@ function petSettingsHandler(
         rejectRequest(res, 413, `设置内容过大（上限 ${Math.round(MAX_SETTINGS_BYTES / 1024)} KB）`);
         return;
       }
-      const saved = await pet.saveSettings(JSON.parse(raw.toString('utf8')));
+      const quiet = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('quiet') === '1';
+      const saved = await pet.saveSettings(JSON.parse(raw.toString('utf8')), { reload: !quiet });
       count += 1;
       sendJson(res, 200, saved);
     } catch (error) {
@@ -363,8 +366,16 @@ function earRoutes(
         return;
       }
       const seconds = Number(body.seconds ?? 3);
+      // 首次向导还没保存：把页面上的临时路径带进来试听，别逼用户先保存再重开。
+      const asr: Record<string, unknown> = { mode: 'local' };
+      if (typeof body.localRoot === 'string' && body.localRoot.trim() !== '') asr.localRoot = body.localRoot.trim();
+      if (typeof body.localModel === 'string' && body.localModel.trim() !== '') asr.localModel = body.localModel.trim();
+      const python = typeof body.pythonPath === 'string' ? body.pythonPath.trim() : '';
       try {
-        const result = await tools.testAsr(Number.isFinite(seconds) ? seconds : 3);
+        const result = await tools.testAsr(Number.isFinite(seconds) ? seconds : 3, {
+          ...(python !== '' ? { python } : {}),
+          asr,
+        });
         sendJson(res, 200, { ok: true, ...result });
       } catch (error) {
         rejectRequest(res, 400, error instanceof Error ? error.message : '试听失败');
@@ -427,6 +438,9 @@ function dispatch(
       '/standalone-pet/': [petSettingsPage, 'text/html'],
       '/standalone-pet/pet.js': [petSettingsScript, 'text/javascript'],
       '/standalone-pet/pet.css': [petSettingsStyle, 'text/css'],
+      '/standalone-pet/setup': [setupPage, 'text/html'],
+      '/standalone-pet/setup.js': [setupScript, 'text/javascript'],
+      '/standalone-pet/setup.css': [setupStyle, 'text/css'],
       '/standalone-pet/whisper': [whisperPage, 'text/html'],
       '/standalone-pet/whisper.js': [whisperScript, 'text/javascript'],
       '/standalone-pet/whisper.css': [whisperStyle, 'text/css'],

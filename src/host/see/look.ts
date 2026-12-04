@@ -4,7 +4,7 @@
  * 干什么：截一张屏 → 拿到「眼下」的窗口信息 → 决定这一眼怎么变成话：
  *   · 合并模式（look.visionWithChat）：不跑识图，截图直接交给对话模型，描述为空、图随话走；
  *   · 老路：先识图出描述，再让对话模型接话（或按接入 DSH 交给会话）。
- * 然后先试着「按住」这张图等他接话，按不住就照老路走（投 DSH 或本地自己说）。
+ * 然后照老路走（投 DSH 或本地自己说）。
  *
  * 什么时候用：右键菜单「看一眼」、/look-now 验收端点、定时一眼看那一拍（宿主自己接线）。
  * 什么时候别用：陪伴（startWatch）是另一套节奏，别拿这个顶；它有指纹变化检测和取景。
@@ -13,19 +13,12 @@
  *   · 这里只做「顺序与分支」，所有本事（截屏、识图、说话、投桥）都由 deps 传进来——
  *     别在这里 import 宿主的东西，否则又搬回 index.ts 了。
  *   · 失败一律走 fail()（先冒 18 秒气泡再返回），别直接 throw：灯（watch）由 finally 收。
- *   · 合并模式没有描述，按住时必须 described:false + attachImage:true，否则会被当成空图拒收。
+ *   · 合并模式没有描述，图随话走；别再引入「按住等语音」那套。
  */
 
 export interface LookLive {
   /** 当前窗口名（只用来拼识图提示和日志；具体形状由宿主决定） */
   title: string;
-}
-
-export interface LookHoldOptions {
-  /** 他接话时这张图要不要一起交给模型（合并模式恒 true） */
-  attachImage?: boolean;
-  /** 这一眼有没有文字描述（合并模式 false） */
-  described?: boolean;
 }
 
 export interface LookDeps<L extends LookLive = LookLive> {
@@ -51,22 +44,17 @@ export interface LookDeps<L extends LookLive = LookLive> {
   eyesReady(): { ready: boolean; reason?: { message: string } };
   /** 跑识图（提示词由宿主按窗口名拼） */
   eyesLook(input: { image: string; windowTitle: string }): Promise<{ text?: string | null }>;
-  /** 按住这张图等他接话；true = 已经按住了，这一拍别再说 */
-  hold(
-    shot: string,
-    description: string,
-    fallback: () => Promise<void>,
-    options: LookHoldOptions,
-  ): Promise<boolean>;
   /** 交给 DSH 会话；true = 已投出去 */
   handoff(detail: string, shot?: string): Promise<boolean>;
   /** 让本鱼自己说（本地模型 / 网关） */
   speak(description: string, live: L, shot?: string): Promise<{ ok: boolean; message?: string }>;
   /** 冒一句状态气泡 */
   bubble(text: string, ms: number): Promise<void>;
+  /** 这一眼是不是被同会话的新请求顶掉了（被顶掉不冒失败气泡，只安静收灯） */
+  isCancelled?(error: unknown): boolean;
 }
 
-export type LookResult = { ok: boolean; message?: string };
+export type LookResult = { ok: boolean; message?: string; cancelled?: boolean };
 
 /** 走完一眼：截屏 → （识图 | 合并）→ 按住 / 说 / 投桥 */
 export async function runLook<L extends LookLive = LookLive>(deps: LookDeps<L>): Promise<LookResult> {
@@ -105,8 +93,7 @@ export async function runLook<L extends LookLive = LookLive>(deps: LookDeps<L>):
     }
     const mergeShot = merge ? shot : undefined;
     // 接入 DSH 开着：身体只说"我看到了什么"，说什么交给会话（哥哥 11-09 选 A）
-    // 【11-25 任务 2】先按住这张图：他紧接着说话，就把图和他那句一起发
-    // 【11-25 任务 5】按住不再只服务 DSH：本地模式同样等他说话，超时才按老路自己说
+    // 接入 DSH 开着就交给会话，否则本地自己说；不再按住等语音。
     const fallback = async (): Promise<LookResult> => {
       if (await deps.handoff(description, mergeShot)) {
         await deps.bubble('（看一眼交给 DSH 了，等她回话）', 6_000);
@@ -115,16 +102,13 @@ export async function runLook<L extends LookLive = LookLive>(deps: LookDeps<L>):
       mark('gen');
       return deps.speak(description, live, mergeShot);
     };
-    // 合并模式没有描述可拼，按住的是「图 + 他这句话」，attachImage 恒开
-    const holdOptions: LookHoldOptions = merge ? { attachImage: true, described: false } : {};
-    if (await deps.hold(shot, description, async () => void (await fallback()), holdOptions)) {
-      await deps.bubble('（这张图先记着，你说话就一起说）', 6_000);
-      return { ok: true };
-    }
     const done = await fallback();
     if (!done.ok) return fail(done.message ?? '模型没接上');
     return { ok: true };
   } catch (error) {
+    if (deps.isCancelled?.(error) === true) {
+      return { ok: false, message: '这次调用被取消了', cancelled: true };
+    }
     return fail(error instanceof Error ? error.message : String(error));
   } finally {
     // 兜底：成功时这盏已经在 show() 里灭了，这里只负责失败/提前 return 不留灯

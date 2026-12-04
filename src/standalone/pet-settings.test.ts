@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { petSettingsPage, petSettingsScript, petSettingsStyle } from './pet-settings-page.ts';
+import { setupPage, setupScript, setupStyle } from './setup-page.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -129,6 +130,33 @@ test('听写：本地/联网、地址、模型、key 只报有没有；空 key �
   assert.equal((kept.asr as Record<string, unknown>).apiKey, 'sk-old');
   const cleared = applyPatch({ asr: { apiKey: 'sk-old' } }, validatePetSettings({ clearAsrApiKey: true }));
   assert.equal((cleared.asr as Record<string, unknown>).apiKey, undefined);
+});
+
+test('Python 解释器：读得出、写得进，留空只删 path 不动 python 段其他键', () => {
+  assert.equal(viewOf({}).pythonPath, '');
+  const next = applyPatch(
+    { python: { note: 'keep' } },
+    validatePetSettings({ pythonPath: ' C:\\Python312\\python.exe ' }),
+  );
+  assert.equal((next.python as Record<string, unknown>).path, 'C:\\Python312\\python.exe');
+  assert.equal((next.python as Record<string, unknown>).note, 'keep');
+  assert.equal(viewOf(next).pythonPath, 'C:\\Python312\\python.exe');
+
+  const cleared = applyPatch(next, validatePetSettings({ pythonPath: '' }));
+  assert.equal((cleared.python as Record<string, unknown>).path, undefined);
+  assert.equal((cleared.python as Record<string, unknown>).note, 'keep');
+});
+
+test('首次向导页：三个控件在，脚本是合法 JS，保存走 quiet + reload', () => {
+  for (const id of ['pythonPath', 'asrRoot', 'asrModel', 'test', 'save', 'skip']) {
+    assert.ok(setupPage.includes('id="' + id + '"'), '缺控件 ' + id);
+  }
+  assert.ok(setupPage.includes('/standalone-pet/setup.js'));
+  assert.ok(setupStyle.includes('.card'));
+  assert.doesNotThrow(() => new Function(setupScript));
+  assert.ok(setupScript.includes('/standalone-pet/settings?quiet=1'));
+  assert.ok(setupScript.includes('/dsh-pet-7340/reload'));
+  assert.ok(setupScript.includes('/standalone-pet/asr-test'));
 });
 
 test('搜索来源：默认免费、可切 DeepSeek、地址与模型可填、key 只报有没有（11-22 m35769）', () => {
@@ -712,30 +740,13 @@ test('设置页有「清除地址」两个勾选框，并进提交体', () => {
   }
 });
 
-test('看一眼按住等话：默认开、能关、关掉能读回来（顶层 look.holdForSpeech）', () => {
-  // 配置里没写 → 默认开（与 assets/config.jsonc 的 look.holdForSpeech 一致）
-  assert.equal(viewOf({}).lookHoldForSpeech, true);
-  assert.equal(viewOf({ look: { holdForSpeech: false } }).lookHoldForSpeech, false);
-  // 写进去只动 holdForSpeech，look 段别的键不许丢
-  const next = applyPatch({ look: { holdForSpeech: true, keep: 1 } }, validatePetSettings({ lookHoldForSpeech: false }));
-  assert.deepEqual(next.look, { holdForSpeech: false, keep: 1 });
-  assert.equal(viewOf(next).lookHoldForSpeech, false);
-});
-
-test('设置页：看图页签里有「看一眼先按住」的勾选', () => {
-  const visionAt = petSettingsPage.indexOf('data-mpane="vision"');
-  const voiceAt = petSettingsPage.indexOf('data-mpane="voice"');
-  const boxAt = petSettingsPage.indexOf('id="lookHoldForSpeech"');
-  assert.ok(visionAt > 0 && voiceAt > visionAt, '找看图面板');
-  assert.ok(boxAt > visionAt && boxAt < voiceAt, '勾选要落在看图画板里');
-});
 test('真发图：默认关、能开、开着能读回来（顶层 look.sendImage）', () => {
   // 配置里没写 → 默认关（与 assets/config.jsonc 的 look.sendImage 一致）
   assert.equal(viewOf({}).lookSendImage, false);
   assert.equal(viewOf({ look: { sendImage: true } }).lookSendImage, true);
   // 只动 sendImage，look 段别的键不许丢
-  const next = applyPatch({ look: { holdForSpeech: false, keep: 1 } }, validatePetSettings({ lookSendImage: true }));
-  assert.deepEqual(next.look, { holdForSpeech: false, keep: 1, sendImage: true });
+  const next = applyPatch({ look: { keep: 1 } }, validatePetSettings({ lookSendImage: true }));
+  assert.deepEqual(next.look, { keep: 1, sendImage: true });
   assert.equal(viewOf(next).lookSendImage, true);
 });
 
@@ -754,7 +765,6 @@ test('设置页：看图页签里有「看图直接用对话模型」的勾选�
   const boxAt = petSettingsPage.indexOf('id="lookVisionWithChat"');
   assert.ok(visionAt > 0 && voiceAt > visionAt, '找看图面板');
   assert.ok(boxAt > visionAt && boxAt < voiceAt, '勾选要落在看图画板里');
-  assert.ok(!petSettingsPage.includes('接入 DSH 时：看一眼先按住'), '等语音是全模式同一套逻辑，措辞不能只写 DSH');
 });
 
 test('设置页：看图页签里有「真发图」的勾选', () => {

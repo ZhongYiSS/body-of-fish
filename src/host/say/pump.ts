@@ -21,6 +21,7 @@ import {
   admitSpeak,
   expirePending,
   pickNext,
+  SPEAK_RANK,
   type SpeakJob,
   type SpeakPriority,
 } from '../core/speak-center.ts';
@@ -58,6 +59,8 @@ export interface PumpDeps<T extends PumpSpec> {
   start(spec: T, epoch: number): void;
   /** 丢掉一条还没轮到的：记账用（「想说没说」、日志），Promise 由泵兑现 */
   onDrop?(spec: T, outcome: SpeakOutcome, reason: PumpDropReason): void;
+  /** 正在念的那条被同级/更高级顶掉：先收声音和气泡（代数已由泵推过） */
+  preempt?(spec: T, next: T): void;
   /** 过期作废的正文并进下一句 */
   carry(text: string): void;
   /** 一行日志（宿主接到 voice/speak 日志文件） */
@@ -112,6 +115,19 @@ export function createSayPump<T extends PumpSpec>(deps: PumpDeps<T>): SayPump<T>
     settle(entry, outcome);
   };
 
+  /** 新活儿等级 >= 正在念的那条：先把它收掉。返回是否真的顶掉了。 */
+  const preemptActive = (next: T): boolean => {
+    const current = running;
+    if (current === null) return false;
+    if (SPEAK_RANK[next.priority] < SPEAK_RANK[current.spec.priority]) return false;
+    running = null;
+    deps.bumpEpoch();
+    deps.preempt?.(current.spec, next);
+    settle(current, { ok: false, interrupted: true, message: 'preempted' });
+    deps.note?.(`preempt key=${current.spec.key} by=${next.key} priority=${next.priority}`);
+    return true;
+  };
+
   const run = (): void => {
     if (running !== null) return;
     const nowMs = deps.now();
@@ -146,6 +162,17 @@ export function createSayPump<T extends PumpSpec>(deps: PumpDeps<T>): SayPump<T>
       if (spec.replacePrefix !== undefined && spec.replacePrefix !== '') {
         for (let i = pending.length - 1; i >= 0; i -= 1) {
           if (pending[i].key.startsWith(spec.replacePrefix)) {
+            drop(pending[i].key, { ok: false, message: 'replaced' }, 'replaced');
+            pending.splice(i, 1);
+          }
+        }
+      }
+      const preempted = preemptActive(spec);
+      // 顶掉正在念的以后，排着的同级/更低级也一起清掉；比它高的留着，等下一轮。
+      // 没有正在念的时候，新来的同级/更低级同样把旧的顶掉（不是只按 FIFO 念两遍）。
+      if (preempted || running === null) {
+        for (let i = pending.length - 1; i >= 0; i -= 1) {
+          if (SPEAK_RANK[pending[i].priority] === SPEAK_RANK[spec.priority]) {
             drop(pending[i].key, { ok: false, message: 'replaced' }, 'replaced');
             pending.splice(i, 1);
           }

@@ -1,6 +1,6 @@
 {
   "name": "body-of-fish",
-  "version": "0.7.2",
+  "version": "0.7.4",
   "description": "本鱼陪伴（Body of Fish）：吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。",
   "icon": "assets/logo.png",
   "keywords": [
@@ -55,6 +55,10 @@
     "src",
     "assets/webm",
     "runtime/electron-helper",
+    "runtime/ffmpeg.exe",
+    "runtime/ear.py",
+    "runtime/听写.py",
+    "runtime/听写常驻.py",
     "assets/fonts",
     "assets/pic",
     "assets/memes",
@@ -155,8 +159,13 @@
     "files": [
       "lib/**/*",
       "runtime/electron-helper/**/*",
+      "runtime/ffmpeg.exe",
+      "runtime/ear.py",
+      "runtime/听写.py",
+      "runtime/听写常驻.py",
       "assets/**/*",
       "packaging/electron-main.cjs",
+      "packaging/docs/**/*",
       "!runtime/electron-helper/*.bak-*",
       "!node_modules/**/*",
       "package.json"

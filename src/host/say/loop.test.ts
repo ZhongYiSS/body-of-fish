@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSpeakLoop, SYNTH_FAILED_LINE, type LoopBubble, type SpeakLoopDeps } from './loop';
+import { createSpeakLoop, type LoopBubble, type SpeakLoopDeps } from './loop';
 import type { SynthCache, SynthClip } from './synth';
 
 const clip = (bytes = 3_000): SynthClip => ({ audio: new Uint8Array(bytes), mime: 'audio/wav' });
@@ -163,14 +163,35 @@ test('气泡写之前代数变了：字不写、卷不记，但这一句仍算�
   assert.equal(out.interrupted, true);
 });
 
-test('合成两次都不行：先写一句人话，再把剩下的字整段写出来', async () => {
+test('某句合成失败：写这一句的字，继续念下一句', async () => {
+  const { deps, trace } = harness({
+    sentences: ['坏。', '好。'],
+    clips: { '好。': clip(3_000) },
+  });
+  const out = await createSpeakLoop(deps).runText(spec(), 1);
+  assert.deepEqual(out, { ok: true });
+  assert.deepEqual(trace.bubbles, [
+    { text: '坏。', duration: 3_000 },
+    { text: '好。', duration: 5_000 },
+  ]);
+  assert.ok(trace.issues.some((line) => line.startsWith('synth-failed')), '合成失败是「有气泡没声音」的头号嫌疑');
+  assert.deepEqual(trace.owners, ['main/chat', 'main/chat']);
+  assert.deepEqual(trace.said, ['好。'], '失败那句没出声，不进已说卷');
+  assert.equal(trace.plays.length, 1, '失败后面的句子必须继续播');
+  assert.equal(trace.ends, 1);
+});
+
+test('全都合成失败：每句的字都写出来，不再吞掉后半段', async () => {
   const { deps, trace } = harness({ sentences: ['一。', '二。'], clips: {} });
   const out = await createSpeakLoop(deps).runText(spec(), 1);
   assert.deepEqual(out, { ok: true });
-  assert.deepEqual(trace.bubbles, [{ text: SYNTH_FAILED_LINE, duration: 2_000 }, { text: '一。二。' }]);
-  assert.ok(trace.issues.some((line) => line.startsWith('synth-failed')), '合成失败是「有气泡没声音」的头号嫌疑');
-  assert.deepEqual(trace.owners, ['main/chat']);
+  assert.deepEqual(trace.bubbles, [
+    { text: '一。', duration: 3_000 },
+    { text: '二。', duration: 3_000 },
+  ]);
+  assert.deepEqual(trace.owners, ['main/chat', 'main/chat']);
   assert.equal(trace.plays.length, 0);
+  assert.equal(trace.finishes, 1);
 });
 
 test('播放器没回调「开始了」：还是要冒泡（字不能等声音）', async () => {

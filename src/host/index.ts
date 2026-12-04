@@ -127,8 +127,9 @@ import { bridgeHandoff as bridgeHandoffToDsh } from './bridge/handoff';
 import { installBridgeToDsh as installBridgeToPlugin } from './bridge/install';
 import { publishWhisper as publishWhisperToSay, type WhisperPet, type WhisperResult } from './whisper/publish';
 import { createCardStore } from './memory/cards';
-import { chatWithPet as mindChat, type ChatOutcome, type ChatPeer } from './mind/chat';
-import { decideLookHold } from './look-hold';
+import { chatWithPet as mindChat, type ChatHeld, type ChatOutcome, type ChatPeer } from './mind/chat';
+import { createHeldShot } from './held-shot';
+import { createHintBoard } from './hint-board';
 import { fillRemoteBackends, parseModelConfig, toConfigSection } from './core/model-config';
 import { configuredModel } from './model-selection';
 import { applyMemePool, limitPool, pickMeme, readMemePool, type MemeEntry } from './memes';
@@ -237,7 +238,7 @@ import { createWatchMemo } from './watch/memo';
 import { createWatchFrame } from './watch/frame';
 import { createHelperLauncher } from './desktop/launch';
 import { createScreenCapture } from './companion-host';
-import { resolvedFfmpeg, captureStats } from './capture';
+import { resolvedFfmpeg, capturePng, captureStats } from './capture';
 import { createSenseSensor } from './see/sensor';
 import { createFfmpegSenseDriver } from './see/source';
 import { createSenseWatch } from './watch/sense';
@@ -300,7 +301,7 @@ import { reasonBlock } from './pipeline/reason';
 import { modelSeesImages, screenImageBlock, screenImageDataBlock } from './screen-image';
 import { MOUTH_QUEUE_MAX, priorityFor } from './pipeline/level';
 import { createRegistry } from './pipeline/registry';
-import { EAR_SOURCE, earEvent } from './sources/ear';
+import { EAR_SOURCE, earEvent, urgentEvent } from './sources/ear';
 import { MANUAL_SOURCE, manualEvent } from './sources/manual';
 import { VISION_SOURCE, visionEvent } from './sources/vision';
 import { CHAT_MIND } from './minds/chat';
@@ -311,13 +312,12 @@ import { createSpeakCenter, type SpeakSpec } from './say/center';
 import { createSynthCache } from './say/synth';
 import { createSpeakLoop } from './say/loop';
 import { runLook } from './see/look';
-import { createLookHold } from './see/hold';
 import { companionLook } from './see/companion-look';
 import { BUBBLE_SINK } from './sinks/bubble';
 import { HINT_SINK } from './sinks/hint';
 import { ANIM_SINK } from './sinks/anim';
 import { HANDOFF_SINK } from './sinks/handoff';
-import { createMind } from './pipeline/mind';
+import { createMind, MindCancelledError } from './pipeline/mind';
 import { CARD_INJECT, makeCard, normalizeCardText, parseRemember, pickCards, splitOverflow, touchCards } from './pipeline/cards';
 import type { Card } from './pipeline/cards';
 import { createSessionStore, ROLL_CHARS, type SessionStore } from './pipeline/session';
@@ -568,17 +568,6 @@ export function apply(ctx: any): void {
       shot,
     );
   /**
-   * 【汐儿 · 11-25 m00937】「按住等一句话」的总开关：配置顶层 `look.holdForSpeech`，默认开。
-   * 关掉 = 看一眼照老样子，看完立刻只投描述，不占着图等。
-   */
-  const lookHoldEnabled = (): boolean => {
-    const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
-    const look = conf.look;
-    if (look === null || typeof look !== 'object' || Array.isArray(look)) return true;
-    const value = (look as Record<string, unknown>).holdForSpeech;
-    return typeof value === 'boolean' ? value : true;
-  };
-  /**
    * 【汐儿 · 11-25 任务 5】「真发图」开关：配置顶层 `look.sendImage`，默认关。
    * 开着也还要模型声明能看图才真发（见 screen-image.ts 的 modelSeesImages）；
    * 不声明 = 只发描述，跟老样子一样。
@@ -600,19 +589,6 @@ export function apply(ctx: any): void {
     if (look === null || typeof look !== 'object' || Array.isArray(look)) return false;
     return (look as Record<string, unknown>).visionWithChat === true;
   };
-  /**
-   * 「按住这一眼等他说句话」的槽与逻辑搬到 see/hold.ts（第 31 步）：这里只递开关、耳朵相位、留痕口子。
-   * 老名字 holdLookForSpeech / takeHeldLook 留成别名，调用点一个字没改。
-   */
-  const lookHold = createLookHold({
-    enabled: lookHoldEnabled,
-    earPhase: () => earPhaseNow(),
-    note: (line) => debugTrace(line),
-    bubble: (text) => noteBubble(text),
-    log: (line) => noteLog('mind.log', 'look', line),
-  });
-  const takeHeldLook = lookHold.take;
-  const holdLookForSpeech = lookHold.hold;
   /**
    * 会话在右键菜单里的短名：`目录名·id 后 5 位`（例 `AI·8f326d`）。
    *
@@ -655,7 +631,7 @@ export function apply(ctx: any): void {
       const bundled = join(PACKAGE_ROOT_ASSETS, 'whisper-pool.json');
       const content = existsSync(bundled)
         ? readFileSync(bundled, 'utf8')
-        : `${JSON.stringify([{ text: '冒尖的白米饭最好吃。' }, { text: '哥哥，记得喝口水。' }], null, 2)}\n`;
+        : `${JSON.stringify([{ text: '冒尖的白米饭最好吃。' }, { text: '用户，记得喝口水。' }], null, 2)}\n`;
       writeFileSync(whisperPoolFile, content, 'utf8');
     } catch {
       // 写不进去就安静着：碎碎念少说话，不影响启动与其它功能
@@ -1116,8 +1092,8 @@ export function apply(ctx: any): void {
     generate: async ({ userText, replyText, maxChars }) => {
       const conf = (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>;
       const prompt =
-        '你是哥哥桌面上的「蓝色大肥鱼」，正旁听哥哥和本鱼聊天。\n' +
-        `哥哥说：${String(userText ?? '').slice(0, 260)}\n` +
+        '你是用户桌面上的「蓝色大肥鱼」，正旁听用户和本鱼聊天。\n' +
+        `用户说：${String(userText ?? '').slice(0, 260)}\n` +
         `本鱼答：${String(replyText ?? '').slice(0, 260)}\n\n` +
         `用一句话吐槽或接个话茬，${maxChars}字以内，软萌元气，可带「咕噜」「泡泡」。` +
         '只输出那一句话，不要解释，不要加引号，不要提自己是AI。';
@@ -1258,6 +1234,13 @@ export function apply(ctx: any): void {
     dir: layout.lookShots,
     sensor: senseSensor,
   });
+  // 【12-03】ddagrab 在桌面刚起来时第一次最容易卡 4 秒；启动后先空抓一张 320 宽的小图预热，
+  // 不落盘、不等待。预热若卡住，withGdiFallback 会把它标凉，第一按直接走 gdigrab。
+  void capturePng({ ffmpegPath: resolvedFfmpeg(), width: 320 })
+    .then(() => console.log('[capture] 首屏预热完成'))
+    .catch((error: unknown) =>
+      console.log(`[capture] 首屏预热跳过：${error instanceof Error ? error.message : String(error)}`),
+    );
   /**
    * 陪伴的开关状态机（第 44 步搬去 ./companion/run）：开哪一档、换档重开、停下清档。
    *
@@ -1305,6 +1288,8 @@ export function apply(ctx: any): void {
    * 陪伴这一拍的接线（第 46 步搬去 ./companion/wire）：取景、让模型说话、嘴的时序都在那边。
    * 宿主只交能力——截屏、眼睛、话语气氛、气泡与喇叭；顺序由模块决定，那里有断言。
    */
+  /** 陪伴这一路的【在看】租约：和手动一眼看共用一盏灯，各拿各的 token。 */
+  let companionWatchToken: object | null = null;
   const buildCompanion = createCompanionFactory({
     capture: () => screenCapture.capture(),
     lastShotPath: () => screenCapture.lastShotPath(),
@@ -1324,8 +1309,6 @@ export function apply(ctx: any): void {
       look: async (shot, windowTitle) =>
         servicesProvider('main').eyes.look({ image: shot, prompt: lookPrompt(windowTitle) }),
     },
-    // 【11-25 任务 5】定时一眼看也吃「等语音」这个开关：先按住这张图，他开口就并进那一轮。
-    hold: holdLookForSpeech,
     handoff: (description, shotPath) => bridgeHandoff('look', description, shotPath),
     speakAbout: async (description, liveNow, shotPath) => {
       await speakAboutScreen(description, liveNow, 'watch', shotPath);
@@ -1413,11 +1396,15 @@ export function apply(ctx: any): void {
       })();
     },
     // 【汐儿 · 11-27】定时一眼看也要亮【在看】：以前只有手动那一条路点灯，定时看一眼整轮静悄悄。
-    hint: () => pushHint('watch', '【在看】', 'task'),
+    hint: () => {
+      companionWatchToken = watchOn();
+    },
     // 这一拍收尾：撤「正在看」的状态，也撤【在看】那盏灯（两处一起收，界面才不会残留）
     dropStatus: () => {
       dropHint('status');
-      dropHint('watch');
+      const token = companionWatchToken;
+      companionWatchToken = null;
+      if (token !== null) watchOff(token);
     },
     late: () => companionLate,
     bubbleSay: (input) => servicesProvider('main').bubble.say(input),
@@ -1661,7 +1648,11 @@ export function apply(ctx: any): void {
   };
   // 【汐儿 · 11-11 m19834】视频字幕：登录信息填在宠物配置的 subtitle.sessData，
   // 同一个 BV 号两分钟内只抓一次；没填 cookie 就直接跳过，不报错。
-  const subtitleBook = createSubtitleBook({ cookie: () => subtitleSessData() });
+  // 【汐儿 · 12-03】B站字幕暂未完工：实现和数据都保留，只把入口关死，不单独抓 B站。
+  const BILI_SUBTITLE_DISABLED = true;
+  const subtitleBook = createSubtitleBook({
+    cookie: () => (BILI_SUBTITLE_DISABLED ? '' : subtitleSessData()),
+  });
   /**
    * 聊天/语音里的「上网查」（本鱼 · 11-11 m20130 + m20199）。
    * 哥哥定：上网找、不做本地文件搜索、**她自己判断**（所以他后来说「直接把工具给模型」）、
@@ -1853,10 +1844,17 @@ export function apply(ctx: any): void {
     await pruneDir(watchSheetDir, { now, keepDays: 3, maxBytes: 150 * 1024 * 1024, log });
   };
   /** 一张图的整条流水（忙标 / 提前开口 / 攒话题 / 记账）在 ./watch/frame */
+  let watchFrameToken: object | null = null;
   const watchFrame = createWatchFrame({
     trace: (line) => debugTrace(line),
-    hint: () => pushHint('watch', '【在看】', 'task'),
-    dropHint: () => dropHint('watch'),
+    hint: () => {
+      watchFrameToken = watchOn();
+    },
+    dropHint: () => {
+      const token = watchFrameToken;
+      watchFrameToken = null;
+      if (token !== null) watchOff(token);
+    },
     eyes: () => servicesProvider('main').eyes.available(),
     prepare: async () => {
       const fg = await readForeground();
@@ -2160,10 +2158,10 @@ export function apply(ctx: any): void {
             );
         noteUsage('look', result);
         return result;
-      }),
-    // 看一眼和陪伴一样是最高的优先级（哥哥 11-09 晚定的规矩）
+      }, req.session ?? 'screen'),
+    // 看一眼和语音一样是最高优先级（哥哥 12-03：截图、语音都按最高级）
     say: async (text, image) => {
-      await sayWithVoice('main', text, image, 'high');
+      await sayWithVoice('main', text, image, 'urgent');
     },
     afterSay: () => dropHint('status'),
     // 「看一眼」说出口的话也进对话历史（和陪伴、语音同一个池）
@@ -2186,15 +2184,43 @@ export function apply(ctx: any): void {
       })();
     },
   });
+
+  /**
+   * Alt+G 按下去那一张：状态机在 held-shot.ts；这里只接截屏、日志和灯。
+   *
+   * 为什么在 keydown 截：哥哥要的是「按下去那一下」的画面；等长按说完再截，画面早变了。
+   */
+  /** 按住截图这一路的租约；watchOn 每次返回新 token，旧 timer 不会误删新灯。 */
+  let heldWatchToken: object | null = null;
+  const heldShot = createHeldShot({
+    capture: () => screenCapture.captureStill(),
+    now: () => Date.now(),
+    note: (line) => noteLog('mind.log', 'look', line),
+    pushLamp: (ttlMs) => {
+      heldWatchToken = watchOn(ttlMs);
+    },
+    dropLamp: () => {
+      const token = heldWatchToken;
+      heldWatchToken = null;
+      if (token !== null) watchOff(token);
+    },
+  });
+  /** 按下 Alt+G 立刻截一张；失败返回 ok:false，让短按退回「松手再截」那条老路 */
+  const captureHeld = (): Promise<{ ok: boolean; shot?: string; message?: string }> => heldShot.begin();
+  /** 取走那一张：截图还没回来就等它；超过 TTL 当没有，免得拿旧画面去回话 */
+  const takeHeld = (): Promise<ChatHeld | null> => heldShot.take();
+
   /**
    * 看一眼：主体在 see/look.ts（顺序与分支那套），这里只把宿主的本事接进去。
    * 搬出去的理由：这段以前住在 7300 行的 index.ts 里，和截屏、识图、桥、气泡全缠在一起。
    */
-  const lookOnce = async (): Promise<{ ok: boolean; message?: string }> => {
+  const lookOnce = async (useHeld = false): Promise<{ ok: boolean; message?: string }> => {
     // 【11-27】这一眼自己的那张：不再回头问 screenCapture.lastShotPath()——那个"最近一张"是
     // 陪伴和一眼看共用的，两路撞上时谁后截谁赢，先截的那一路就会抱着对方那张图去识图/说话。
     // captureStill() 直接把这回截的路径还回来，谁也别猜。
     let shotPath: string | undefined;
+    /** 这一眼自己的租约：并发时旧的收灯不能把新点亮的【在看】一起收掉。 */
+    let watchToken: object | null = null;
     return runLook({
       // 窗口名那行老日志就是 `[look] win=xxx`（不带耗时），其余步骤带 +Nms
       note: (step, elapsedMs) => {
@@ -2207,14 +2233,25 @@ export function apply(ctx: any): void {
         setEarPhase('idle');
         dropHint('think');
         // 【11-20 m31853】灯要跟着他按下去那一刻亮：截屏 + 识图 + 生成要好几秒
-        pushHint('watch', '【在看】', 'task');
+        watchToken = watchOn();
       },
       onEnd: () => {
-        // 兜底：成功时这盏已经在 show() 里灭了，这里只负责失败/提前 return 不留灯
-        dropHint('watch');
+        // 只收自己这枚租约；旧的一眼看在并发时收不掉后来点亮的灯。
+        const token = watchToken;
+        watchToken = null;
+        if (token !== null) watchOff(token);
       },
       chatModelReady,
       capture: async () => {
+        // 短按：用 keydown 那一下存好的图；没有（截图失败/超时）才退回松手再截
+        if (useHeld) {
+          const held = await takeHeld();
+          if (held !== null) {
+            shotPath = held.shot;
+            noteLog('mind.log', 'look', 'held-reuse');
+            return;
+          }
+        }
         const fallbackBefore = captureStats.gdiFallbacks;
         shotPath = await screenCapture.captureStill();
         // ddagrab 卡住时 capture.ts 自己退回 gdigrab 再抓；这里记一笔，事后看得出「这次慢在哪」
@@ -2229,10 +2266,10 @@ export function apply(ctx: any): void {
       eyesReady: () => servicesProvider('main').eyes.available(),
       eyesLook: ({ image, windowTitle }) =>
         servicesProvider('main').eyes.look({ image, prompt: lookPrompt(windowTitle) }),
-      hold: holdLookForSpeech,
       handoff: (detail, shot) => bridgeHandoff('look', detail, shot),
       speak: (description, live, shot) => speakAboutScreen(description, live, 'look', shot),
       bubble: statusBubble,
+      isCancelled: (error) => error instanceof MindCancelledError,
     });
   };
   /**
@@ -2405,26 +2442,38 @@ export function apply(ctx: any): void {
   /**
    * 第 4 级「手动」（11-18 补）：他亲手点的、按的，比屏幕上正在跑的「想」要紧。
    *
-   * 只做两件事：记一条 command 事件进账本；把正在跑的**屏幕想**掐掉（不动主聊天——
+   * 只做两件事：记一条 command 事件进账本；把正在跑的**屏幕想 / 一眼看**掐掉（不动主聊天——
    * 他点菜单不代表不想听完她正在回的那句话）。
    */
   const noteCommand = (source: 'menu' | 'hotkey' | 'bridge', text: string): void => {
     registry.emitSense(manualEvent(source, text));
-    const stopped = mind.cancel('screen', `manual-${source}`);
-    if (stopped > 0) noteTo('mind', `preempt screen=${stopped} by=${source}`);
+    const stoppedScreen = mind.cancel('screen', `manual-${source}`);
+    const stoppedLook = mind.cancel('look', `manual-${source}`);
+    if (stoppedScreen > 0 || stoppedLook > 0) {
+      noteTo('mind', `preempt screen=${stoppedScreen} look=${stoppedLook} by=${source}`);
+    }
   };
 
   /**
    * 「屏幕想」：陪伴/一眼看的生成也登记进并发表（session='screen'，2 级）。
    * 4/5 级的手动动作来了会把它掐掉；底层支持 AbortSignal 的那条（网关）真掐，DSH 那条只登记。
    */
-  const thinkOnScreen = async <T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const run = mind.begin('screen', 2);
+  const thinkOnScreen = async <T>(
+    fn: (signal: AbortSignal) => Promise<T>,
+    session: 'screen' | 'look' = 'screen',
+  ): Promise<T> => {
+    const run = mind.begin(session, 2);
     // 【11-20 m31853】这盏灯不再由这里点：它在「截屏 + 识图」都做完之后才轮到，
     // 亮得晚、灭得快（哥哥看到的就是「话快出来了才冒【在看】」）。
     // 「在看」统一挂在调用方开始那一刻（lookOnce / 陪伴取帧前），这里只登记并发的想。
+    // 手动一眼看走独立 session=look：陪伴 tick 的 screen 不能再把它顶掉。
     try {
-      return await fn(run.signal);
+      const result = await fn(run.signal);
+      if (session === 'look' && run.cancelled()) throw new MindCancelledError();
+      return result;
+    } catch (error) {
+      if (session === 'look' && run.cancelled()) throw new MindCancelledError();
+      throw error;
     } finally {
       run.end();
     }
@@ -2628,7 +2677,7 @@ export function apply(ctx: any): void {
       setEarPhase('idle');
     },
     showHint: (line) => {
-      dropHint('watch');
+      // 【在看】归它自己的租约收；说话只负责挂【在说】，不再替别的路收灯。
       if (line.trim() !== '') pushHint('say', '【在说】', 'task');
     },
     claimOwner: (petId, source) => {
@@ -2768,7 +2817,8 @@ export function apply(ctx: any): void {
    * - event：转瞬即逝的状态，几秒自己走（【陪伴：切换为全屏】）
    * 多件事一行一个，渲染层实时增减。
    */
-  const hintItems = new Map<string, { id: string; text: string; kind: 'task' | 'event'; ttlMs?: number; at: number; until: number }>();
+  /** 副气泡的槽位账本：同一 id 后写覆盖前写，旧租约收不掉新灯。 */
+  const hintBoard = createHintBoard();
   /** 提示气泡的位置偏移与字号（设置页拖预览 / 滑杆写进配置，这里读出来跟着每帧带下去）。 */
   /** 小气泡默认位置（哥哥 11-17 定的标准档）：脑袋右边一点点，和本机现用值一致 */
   const HINT_DEFAULT_X = -79;
@@ -2784,13 +2834,10 @@ export function apply(ctx: any): void {
     return { x: num(raw.x, HINT_DEFAULT_X, -400, 400), y: num(raw.y, HINT_DEFAULT_Y, -400, 400), size: num(raw.size, 15, 10, 22) };
   };
   const flushHint = (): void => {
-    const nowMs = Date.now();
-    for (const [key, item] of hintItems) {
-      if (item.until > 0 && nowMs >= item.until) hintItems.delete(key);
-    }
+    hintBoard.prune(Date.now());
     // 【11-18】最多 4 行；挤爆时先丢 status（toast），再丢 watch，最后才动 say（文档 9.9）
     const HINT_RANK: Record<string, number> = { status: 0, watch: 1, say: 2 };
-    const items = [...hintItems.values()]
+    const items = hintBoard.list()
       .sort((a, b) => {
         const ka = a.kind === 'task' ? 0 : 1;
         const kb = b.kind === 'task' ? 0 : 1;
@@ -2810,18 +2857,21 @@ export function apply(ctx: any): void {
       /* 提示写不进去不影响主流程 */
     }
   };
-  /** 起一条提示；同 id 会就地更新（不会一行变两行）。 */
-  const pushHint = (id: string, text: string, kind: 'task' | 'event' = 'task', ttlMs = 0): void => {
-    const nowMs = Date.now();
-    hintItems.set(id, { id, text, kind, ttlMs, at: nowMs, until: ttlMs > 0 ? nowMs + ttlMs : 0 });
+  /** 收一条提示；给了租约时只有它仍是当前那条才收（旧定时器不能删新灯）。 */
+  const clearHint = (id: string, token?: object): void => {
+    if (hintBoard.clear(id, token)) flushHint();
+  };
+  /** 起一条提示；同 id 会就地更新，并返回这次写入的租约。 */
+  const pushHint = (id: string, text: string, kind: 'task' | 'event' = 'task', ttlMs = 0): object => {
+    const token = hintBoard.set(id, text, kind, ttlMs, Date.now());
     flushHint();
     if (ttlMs > 0) {
       const timer = setTimeout(() => {
-        hintItems.delete(id);
-        flushHint();
+        if (hintBoard.clear(id, token)) flushHint();
       }, ttlMs);
       timer.unref?.();
     }
+    return token;
   };
   /**
    * 【汐儿 · 11-17】灯的自愈（文档 9.14 缺口②）：`listen` 60 秒、其余任务灯 90 秒没人续就自动收，
@@ -2837,19 +2887,28 @@ export function apply(ctx: any): void {
   };
   const lampTimer = setInterval(() => {
     const nowMs = Date.now();
-    for (const item of [...hintItems.values()]) {
+    for (const item of hintBoard.list()) {
       const ttl = LAMP_TTL_MS[item.id];
       if (ttl === undefined || item.kind !== 'task') continue;
       if (nowMs - item.at <= ttl) continue;
-      hintItems.delete(item.id);
-      flushHint();
-      noteBubble(`lamp-timeout id=${item.id} age=${nowMs - item.at}ms`);
+      if (hintBoard.clear(item.id, item.token)) {
+        flushHint();
+        noteBubble(`lamp-timeout id=${item.id} age=${nowMs - item.at}ms`);
+      }
     }
   }, 30_000);
   lampTimer.unref?.();
 
   const dropHint = (id: string): void => {
-    if (hintItems.delete(id)) flushHint();
+    clearHint(id);
+  };
+  /**
+   * 【在看】只有一盏，但点灯的路不止一条（手动一眼看 / 陪伴 / 看护取帧 / 按住截图）。
+   * 每次点灯拿一枚新租约；旧路上来收灯时带的是旧 token，收不掉新灯。
+   */
+  const watchOn = (ttlMs = 0): object => pushHint('watch', '【在看】', 'task', ttlMs);
+  const watchOff = (token?: object): void => {
+    clearHint('watch', token);
   };
   /** 状态气泡（看一眼/识图这类）：走提示层，不盖说话气泡 */
   const centerHint = async (text: string, duration = 15_000): Promise<void> => {
@@ -2952,7 +3011,6 @@ export function apply(ctx: any): void {
       lookCount += 1;
     },
     refreshPetMenu: () => refreshPetMenu(),
-    lookHoldEnabled: () => lookHoldEnabled(),
     updateUserConfig: (mutate) => updateUserConfig(mutate),
     mainConf: () => (findPetInstance(readAllConfig(configPaths), 'main')?.conf ?? {}) as Record<string, unknown>,
     companion: () => companionRunner.handle(),
@@ -2970,7 +3028,7 @@ export function apply(ctx: any): void {
     stopWatch: () => stopWatch(),
     voiceSpeakOn: () => voiceSpeakOn(),
     voiceVolume: () => voiceVolume(),
-    watchLogDir: () => watchLogDir,
+    shotsDir: () => layout.shots,
     searchEnabled: () => searchEnabled(),
     searchSource: () => searchSource(),
     earResident: () => earResident(),
@@ -3053,8 +3111,6 @@ export function apply(ctx: any): void {
     // 「说」层：出不出声（全局）+ 当前音量
     speakEnabled: () => voiceSpeakOn(),
     voiceVolume: () => voiceVolume(),
-    // 「看 ▸ 一眼看：等语音」那一项的真值（look.holdForSpeech）
-    lookHold: () => lookHoldEnabled(),
     // 可选功能自己挂的菜单（功能没在跑时它是空数组）
     featureMenu: () => features.menuLabels(),
     // 状态行（一级菜单那句「陪伴 · 1 分钟 · 看过 3 次」）要真实计数：
@@ -3507,13 +3563,18 @@ export function apply(ctx: any): void {
    * 收话、定级、「记住：…」、记忆锁、桥、模型、搜索、写记忆、出声，全在模块里；
    * 宿主这一层只回答"记忆怎么取""图怎么变成模型能吃的一格""这一轮给模型什么"。
    */
-  const chatWithPet = async (petId: string, text: string): Promise<ChatOutcome> =>
+  const chatWithPet = async (
+    petId: string,
+    text: string,
+    opts?: { voice?: boolean },
+  ): Promise<ChatOutcome> =>
     withMemoryLock(async () =>
       mindChat(
         {
           touchUser,
           hear: (line) => {
-            const heard = earEvent(line);
+            // 语音进来的这句是哥哥亲手按的：和「看一眼」一样按最高级（哥哥 12-03）
+            const heard = opts?.voice === true ? urgentEvent(line) : earEvent(line);
             registry.emitSense(heard);
             return heard;
           },
@@ -3532,7 +3593,8 @@ export function apply(ctx: any): void {
           memoryBlock: (line) => memoryBlockFor(line),
           setEarPhase: (phase) => setEarPhase(phase),
           findPet: (id) => findPetInstance(readAllConfig(configPaths), id) as unknown as ChatPeer | undefined,
-          takeHeld: () => takeHeldLook(),
+          // 只有语音那一轮才吃 Alt+G 的图；打字不抢
+          takeHeld: opts?.voice === true ? takeHeld : async () => null,
           sendImageEnabled: () => lookSendImageEnabled(),
           imagePart: async (peer, shot) => {
             const conf = (peer as { conf: Record<string, unknown> }).conf;
@@ -3753,8 +3815,13 @@ export function apply(ctx: any): void {
       if (!ctx.standalonePetTray) return {};
       const tray = ctx.standalonePetTray as {
         settingsUrl: () => string;
+        setupUrl?: () => string;
+        pythonPath?: () => string;
         token?: () => string;
       };
+      // 只有缺 Python / 模型的时候宿主才给地址；配好之后 helper 重启也不会再弹向导。
+      const setupUrl = typeof tray.setupUrl === 'function' ? String(tray.setupUrl()) : '';
+      const pythonPath = typeof tray.pythonPath === 'function' ? String(tray.pythonPath()).trim() : '';
       return {
         // 设置合成一页后，托盘只认这一个地址（壳里也只留一个「设置…」）。
         // AI_SETTINGS 仍传但指向同一页：老版本壳读它也不会打开一份"第二份配置"。
@@ -3764,6 +3831,10 @@ export function apply(ctx: any): void {
         // （等于永远用默认 Alt+T/Alt+G，设置页改了也没处生效）。改指向我们自己的
         // hotkeys.json，由宿主在起壳前按配置写好；ear 每 5 秒重读一次，改了不用重启。
         DSH_PET_EAR_CONFIG: join(userRoot, 'hotkeys.json'),
+        // 首次向导：缺 Python / 模型时打开；URL 带令牌，只进壳内存。
+        ...(setupUrl !== '' ? { DSH_PET_SETUP_URL: setupUrl } : {}),
+        // 设置里选的 Python 解释器要交给 ear.js（它按 DSH_PET_PYTHON 启动听写）。
+        ...(pythonPath !== '' ? { DSH_PET_PYTHON: pythonPath } : {}),
         // 令牌：壳里所有写操作的 POST（点菜单/换显示位/退出）都要带 x-dsh-pet-token，
         // 否则被门禁挡成 403——热键「按了没反应」就是这个（键收到了，POST 被吞）。
         // 只进内存：不落盘、不进日志、不回显到任何页面。
@@ -3967,14 +4038,15 @@ export function apply(ctx: any): void {
     refreshBalance: (manual) => refreshBalance(manual),
   };
 
-  /** 跟宠物互动一次三条的接线：实现搬去 ./routes/chat */
+  /** 跟宠物互动一次四条的接线：实现搬去 ./routes/chat */
   const chatRoutes: ChatRouteDeps = {
     requirePet: (params, cfg, opts) => requirePet(params, cfg, opts),
     cfg: () => readAllConfig(configPaths),
     memoryRounds: (conf) => memoryRounds(conf),
     recentMessages: (source, rounds) => recentMessages(source, rounds),
-    chat: (petId, text) => chatWithPet(petId, text),
-    lookNow: () => lookOnce(),
+    chat: (petId, text, opts) => chatWithPet(petId, text, opts),
+    lookNow: (useHeld) => lookOnce(useHeld === true),
+    captureLook: () => captureHeld(),
     companionTick: async () => {
       // 本来没开着就临时开一拍，tick 完收回（菜单「看一眼 · 立刻」走这条）
       const alreadyRunning = companionRunner.handle() !== null;

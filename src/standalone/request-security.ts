@@ -47,6 +47,10 @@ function publicRead(req: IncomingMessage): boolean {
       '/standalone-pet/',
       '/standalone-pet/pet.js',
       '/standalone-pet/pet.css',
+      // 首次运行向导：同样是公开的壳，令牌在 #hash 里；真正读写配置的 /settings 仍要令牌。
+      '/standalone-pet/setup',
+      '/standalone-pet/setup.js',
+      '/standalone-pet/setup.css',
       // 右键「碎碎念 → 自定义间隔…」的小窗：和主设置页一样是"公开的壳"——
       // 令牌在 #hash 里（浏览器不发 hash 给服务器），页面本身必须免令牌才能打开；
       // 真正读写配置的 /standalone-pet/settings 仍然要令牌（见上面那条）。

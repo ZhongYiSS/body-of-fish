@@ -90,6 +90,9 @@ test('only minimal health, settings shell and known media GET are public; public
     '/health',
     '/standalone-ai/',
     '/standalone-ai/settings.js',
+    '/standalone-pet/setup',
+    '/standalone-pet/setup.js',
+    '/standalone-pet/setup.css',
     '/dsh-pet-7340/thumb/main/idle.webm',
     '/dsh-pet-7340/pic/memes/main/a.png',
   ]) {
@@ -101,7 +104,7 @@ test('only minimal health, settings shell and known media GET are public; public
     );
     assert.equal(security.authorize(request({}, path, 'POST'), response() as unknown as ServerResponse), false, path);
   }
-  for (const path of ['/standalone-ai/settings', '/dsh-pet-7340/whisper', '/dsh-pet-7340/chat', '/shutdown']) {
+  for (const path of ['/standalone-ai/settings', '/standalone-pet/settings', '/dsh-pet-7340/whisper', '/dsh-pet-7340/chat', '/shutdown']) {
     assert.equal(security.authorize(request({}, path), response() as unknown as ServerResponse), false, path);
   }
   // 11-17：配置/统计/窗口列表含敏感信息（B站 cookie、窗口标题、作息），裸 GET 一律要令牌

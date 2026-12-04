@@ -27,6 +27,19 @@ describe('两个「想」并行与取消', () => {
     assert.equal(main.cancelled(), true, '同会话也被顶掉');
   });
 
+  it('screen 和 look 同属 2 级也互不顶掉：手动一眼看不会被陪伴 tick 取消', () => {
+    const mind = createMind({ now: () => 1_000 });
+    const screen = mind.begin('screen', 2);
+    const look = mind.begin('look', 2);
+    assert.equal(screen.cancelled(), false, '陪伴的 tick 不能掐手动一眼看');
+    assert.equal(look.cancelled(), false);
+    assert.deepEqual(mind.running().map((item) => item.session), ['screen', 'look']);
+    const nextLook = mind.begin('look', 2);
+    assert.equal(look.cancelled(), true, '新的手动一眼看顶掉旧的一眼');
+    assert.equal(screen.cancelled(), false, '新一眼也不该掐陪伴');
+    assert.equal(nextLook.cancelled(), false);
+  });
+
   it('3 级对话不掐屏幕：陪伴可以照常想', () => {
     const mind = createMind({ now: () => 1_000 });
     const screen = mind.begin('screen', 2);

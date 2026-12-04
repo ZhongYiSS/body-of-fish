@@ -20,10 +20,10 @@ import type { Level } from './types.ts';
 /** 期望的 5×5 台阶：'in' 顶掉 / 'next' 只顶没开播 / 'no' 让路 */
 const EXPECT: Record<Level, Record<Level, 'in' | 'next' | 'no'>> = {
   5: { 1: 'in', 2: 'in', 3: 'in', 4: 'in', 5: 'in' },
-  4: { 1: 'in', 2: 'in', 3: 'in', 4: 'no', 5: 'no' },
-  3: { 1: 'in', 2: 'in', 3: 'next', 4: 'no', 5: 'no' },
-  2: { 1: 'in', 2: 'no', 3: 'no', 4: 'no', 5: 'no' },
-  1: { 1: 'no', 2: 'no', 3: 'no', 4: 'no', 5: 'no' },
+  4: { 1: 'in', 2: 'in', 3: 'in', 4: 'in', 5: 'no' },
+  3: { 1: 'in', 2: 'in', 3: 'in', 4: 'no', 5: 'no' },
+  2: { 1: 'in', 2: 'in', 3: 'no', 4: 'no', 5: 'no' },
+  1: { 1: 'in', 2: 'no', 3: 'no', 4: 'no', 5: 'no' },
 };
 
 describe('五级台阶：25 种组合逐个对表', () => {

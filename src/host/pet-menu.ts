@@ -98,8 +98,6 @@ export interface PetMenuState {
   voicePick?: VoicePick;
   /** 全局「出不出声」（`voice.speak`；undefined = 没设，当开） */
   speakEnabled?: boolean;
-  /** 一眼看完「等他说句话再一起处理」（`look.holdForSpeech`；undefined = 没设，当开） */
-  lookHold?: boolean;
   /** 音量 0~100（「说」层的音量项要显示当前值） */
   voiceVolume?: number;
   /** 陪伴已经看过几眼（本次开启以来累计） */
@@ -264,13 +262,7 @@ export function petMenuLabels(state: PetMenuState): string[] {
   labels.push(`${lookBranch}一眼看：${lookState}`);
   labels.push(`${lookBranch}一眼看：现在看一眼`);
   labels.push(`${lookBranch}一眼看：自定义时间…`);
-  // 【11-25 任务 5】等不等他说话：以前只有设置页有，右键菜单里也要能一键切（本地 / 接 DSH 同一套）
-  labels.push(
-    `${lookBranch}一眼看：${
-      state.lookHold === false ? '不等语音（看一眼就自己说）' : '✓ 等语音（看一眼先按住）'
-    }`,
-  );
-  // 记录目录归「看」：它记的就是按这套取景看到的东西
+  // 截图根归「看」：看记录目录打开 shots，下面 look / watch 两套图
   labels.push(`${lookBranch}看记录目录（打开）…`);
 
   // 【0.6 第 4 步】「听」层：嗓子 + 耳朵常驻 + 听写模型 + 歌词。
@@ -301,7 +293,7 @@ export function petMenuLabels(state: PetMenuState): string[] {
   // 同上：关着也要看见当前档位（哥哥 11-09 晚 m16273）
   // 【汐儿 · 11-11 m19216】哥哥要的头是「陪伴 · 游戏/视频 · 开/关（正常/密）」——
   //   模式和档位都摆到一级，一眼就知道她在按哪套规则盯、现在开没开。
-  // 【0.6 第 4 步】取景三档与记录目录已经并入「看」层（见上），这里不再重复。
+  // 【0.6 第 4 步】取景三档与看截图入口已经并入「看」层（见上），这里不再重复。
   const watchHead = state.watch
     ? `陪伴 · ${state.watch.running ? '开' : '关'}（${watchPaceWord(state.watch.pace)}）`
     : '陪伴 · 关';
@@ -340,8 +332,6 @@ export function petMenuLabels(state: PetMenuState): string[] {
 /** 一次菜单点击要做的动作（解析结果，交给宿主执行） */
 export type PetMenuAction =
   | { readonly kind: 'look' }
-  /** 一眼看「等语音」开关（look.holdForSpeech） */
-  | { readonly kind: 'look-hold-toggle' }
   | { readonly kind: 'status'; readonly text: string }
   | { readonly kind: 'companion-start'; readonly intervalMs: number }
   | { readonly kind: 'companion-custom' }
@@ -380,7 +370,7 @@ export type PetMenuAction =
   | { readonly kind: 'vision-set'; readonly word: BackendWord }
   /** 【0.6 第 4 步 补】取景一条循环：全屏 → 自动 → 窗口 → 全屏 */
   | { readonly kind: 'watch-mode-cycle' }
-  /** 打开陪伴现场记录（jsonl + 拼图），哥哥 11-09 晚要看「她到底看了什么」 */
+  /** 打开截图根（shots；look / watch 两套图），哥哥 11-09 晚要看「她到底看了什么」 */
   | { readonly kind: 'watch-open-log' }
   /** 【11-20 m34789】「说」层：出不出声（全局 voice.speak） */
   | { readonly kind: 'say-toggle' }
@@ -508,7 +498,6 @@ export function parsePetMenuLabel(label: string): PetMenuAction | null {
     }
     if (head.startsWith('一眼看')) {
       const tail = pick.replace(/^✓\s*/u, '').trim();
-      if (tail.startsWith('等语音') || tail.startsWith('不等语音')) return { kind: 'look-hold-toggle' };
       if (tail.startsWith('现在看一眼')) return { kind: 'look' };
       if (tail.startsWith('自定义')) return { kind: 'companion-custom' };
       if (tail.startsWith('开着')) return { kind: 'companion-stop' };
@@ -600,8 +589,6 @@ export function petMenuFeedback(
   switch (action.kind) {
     case 'look':
       return '看了一眼'; // 实际文案由识图结果覆盖，这里只是兜底
-    case 'look-hold-toggle':
-      return result.message ?? '等语音开关切换了';
     case 'status':
       // 状态文案由宿主按**当下真实状态**拼好放进 message（陪伴/歌词/看图/声音四项）
       return result.message ?? action.text;
@@ -663,6 +650,6 @@ export function petMenuFeedback(
     case 'watch-mode':
       return result.message ?? `陪伴换成「${watchModeWord(action.mode)}」模式了`;
     case 'watch-open-log':
-      return result.message ?? '记录目录打开了';
+      return result.message ?? '截图目录打开了';
   }
 }

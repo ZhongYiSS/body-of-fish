@@ -57,7 +57,6 @@ export interface MenuRefreshDeps {
   voicePick(): VoicePick;
   speakEnabled(): boolean;
   voiceVolume(): number;
-  lookHold(): boolean;
   companionTicks(): number;
   watch(): MenuWatchFacts;
   lookCount(): number;
@@ -98,7 +97,6 @@ export function menuStateOf(deps: MenuRefreshDeps): PetMenuState {
     voicePick: deps.voicePick(),
     speakEnabled: deps.speakEnabled(),
     voiceVolume: deps.voiceVolume(),
-    lookHold: deps.lookHold(),
     companionTicks: deps.companionTicks(),
     lookCount: deps.lookCount(),
     whisperEnabled: deps.whisperEnabled(),

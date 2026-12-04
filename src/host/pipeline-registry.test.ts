@@ -45,8 +45,10 @@ test('接线表：3 个输入 / 2 个想 / 5 个输出，各注册一次', () =>
 });
 
 test('接线表：三条输入都真的在产事件（不许注册了却没人用）', () => {
-  // 耳朵那条要先把事件留个引用（`heard.level` 后面还要用），所以分开写
-  assert.match(indexCode, /const heard = earEvent\(line\);/u, '耳朵没用上');
+  // 耳朵那条要先把事件留个引用（`heard.level` 后面还要用），所以分开写；
+  // 语音轮走 urgentEvent，打字轮走 earEvent，两条都得真的接上。
+  assert.match(indexCode, /const heard = .*earEvent\(line\)/u, '耳朵没用上');
+  assert.match(indexCode, /urgentEvent\(line\)/u, '语音没走高优先级');
   assert.match(indexCode, /registry\.emitSense\(heard\);/u, '耳朵事件没进接线表');
   assert.match(indexCode, /registry\.emitSense\(manualEvent\(/u, '手动没用上');
   assert.match(indexCode, /registry\.emitSense\(visionEvent\(/u, '眼睛没用上');

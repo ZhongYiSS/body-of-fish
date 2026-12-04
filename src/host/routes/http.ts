@@ -142,11 +142,12 @@ export function createPetRouteHandler(deps: HttpRouteDeps): PetRouteHandler {
               lastSay.set(petId, sayKey);
               emit('say', JSON.stringify({ pet: petId, text: said.text ?? '', image: said.image, duration: said.duration }));
             }
-            const hintItems = leafData(pet.hint).items ?? [];
-            const hintKey = JSON.stringify(hintItems);
+            const hintData = leafData(pet.hint);
+            const hintItems = Array.isArray(hintData.items) ? hintData.items : [];
+            const hintKey = JSON.stringify([hintItems, hintData.offset, hintData.size]);
             if (lastHint.get(petId) !== hintKey) {
               lastHint.set(petId, hintKey);
-              emit('hint', JSON.stringify({ pet: petId, items: hintItems }));
+              emit('hint', JSON.stringify({ pet: petId, items: hintItems, offset: hintData.offset, size: hintData.size }));
             }
           }
           const text = JSON.stringify(state.obj);

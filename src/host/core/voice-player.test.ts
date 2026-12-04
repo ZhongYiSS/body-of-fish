@@ -9,7 +9,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { createVoicePlayer, daemonScript, playCommand, silentWav } from './voice-player.ts';
+import { createVoicePlayer, daemonScript, playCommand, silentWav, wakeWav } from './voice-player.ts';
 
 test('daemon 脚本：起播/播完/失败/淡出都要回报', () => {
   const script = daemonScript('C:/tmp/x');
@@ -23,9 +23,10 @@ test('daemon 脚本：起播/播完/失败/淡出都要回报', () => {
   // 消息泵：只 Start-Sleep 时 WPF MediaPlayer 实测「静着不响」
   assert.ok(script.includes('System.Windows.Forms.Application]::DoEvents()'), '要有消息泵');
   assert.ok(script.includes('& $pump'), '主循环每轮都要泵一次');
-  // 空闲久了先放 150ms 静音把音频端点叫醒（「只有别的软件出声时才发音」的修法）
-  assert.ok(script.includes('silent.wav'), '要引用静音预热文件');
+  // 空闲久了先放 800ms 极低音量白噪把音频端点叫醒（纯静音蓝牙不认）
+  assert.ok(script.includes('wake.wav'), '要引用白噪预热文件');
   assert.ok(script.includes('$warmGapMs = 5000'), '空闲超过 5 秒就预热（30 秒会让停顿后的下一句没声）');
+  assert.ok(script.includes('Start-Sleep -Milliseconds 800'), '预热要够长');
   // 11-30：宿主测出的时长优先，daemon 不许被 NaturalDuration 的旧值/静音文件带短
   assert.ok(script.includes('$parts[4]'), 'PLAY 命令要读宿主给的时长');
   assert.ok(script.includes('if ($ms -le 0)'), '没有宿主时长才回退 NaturalDuration');
@@ -60,6 +61,26 @@ test('静音预热用的 wav 是合法头（16kHz 单声道 16bit）', () => {
   // 100ms × 16000 = 1600 采样 × 2 字节
   assert.equal(buf.readUInt32LE(40), 3200);
   assert.equal(buf.length, 44 + 3200);
+});
+
+test('白噪预热不是静音且音量压得很低（16kHz 单声道 16bit）', () => {
+  const buf = wakeWav(100);
+  assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(buf.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(buf.readUInt16LE(22), 1, '单声道');
+  assert.equal(buf.readUInt32LE(24), 16_000, '16kHz');
+  assert.equal(buf.readUInt16LE(34), 16, '16bit');
+  assert.equal(buf.readUInt32LE(40), 3200);
+  let max = 0;
+  let nonzero = 0;
+  for (let i = 44; i + 1 < buf.length; i += 2) {
+    const v = Math.abs(buf.readInt16LE(i));
+    if (v > 0) nonzero++;
+    if (v > max) max = v;
+  }
+  assert.ok(nonzero > 1000, '不能是纯静音');
+  assert.ok(max > 100, '要有真实采样');
+  assert.ok(max <= Math.round(0.021 * 0x7fff), '音量要压到几乎听不见');
 });
 
 test('起 daemon 前必须清空命令文件（残留的 QUIT 会让它一进循环就自杀）', () => {

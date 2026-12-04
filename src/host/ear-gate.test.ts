@@ -74,7 +74,7 @@ describe('在听 / 在想：三个状态都要落到提示层', () => {
     assert.match(hostCode, /\{ ok: true, phase: deps\.earPhaseNow\(\) \}/);
   });
 
-  test('壳把 rec-start / text / reply / error 翻成 listen / think / idle', () => {
+  test('壳把 rec-start / text / reply / error / rec-cancel 翻成 listen / think / idle', () => {
     // 11-18：签名多了 note（听不清时把原因带到宿主，由宿主 pushHint 说出来）
     assert.match(earCode, /async function postEarPhase\(phase, note = ''\)/);
     assert.match(earCode, /await fetch\(petBase\(\) \+ '\/ear'/);
@@ -87,10 +87,11 @@ describe('在听 / 在想：三个状态都要落到提示层', () => {
     // 【11-17 m24756】reply 不再撤：reply 只是文字到了，声音还要合成两秒，早撤就是「说话前闪一下」。
     // 收尾交给宿主——第一句音频真的开播时它自己 setEarPhase('idle')。
     // 11-18：error 那条会带上原因（`reportEarPhase('idle', why…)`），所以数前缀而不是整句
+    // 12-02：短按取消（rec-cancel）也要撤，否则取消后还亮着「在听」
     assert.equal(
       earCode.split("reportEarPhase('idle'").length - 1,
-      3,
-      'error、进程退出、进程报错各撤一次（reply 不撤）',
+      4,
+      'error、进程退出、进程报错、rec-cancel 各撤一次（reply 不撤）',
     );
     const replyAt = earCode.indexOf("event.event === 'reply'");
     assert.ok(replyAt > 0, '没找到 reply 分支');

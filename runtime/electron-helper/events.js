@@ -390,11 +390,10 @@ function applyLyricLeaf(petId, leaf) {
 }
 
 /** 【汐儿 · 11-16 m21310】状态提示气泡 → 竖排小胶囊。
- *  数据形状：{ items: [{ id, text, kind: 'task'|'event', ttlMs, at }] }
+ *  数据形状：{ items: [{ id, text, kind: 'task'|'event', ttlMs, at }], offset, size }
  *  items 为空 = 全部淡出。与 say / lyric 完全无关，所以对话、歌词、状态提示可以同时出现。
  *  petId 由路径解析出来（pets.<id>.hint）；本窗口只装一只宠物，按 id 命中即可。 */
-function applyHintLeaf(petId, leaf) {
-  const data = leaf ? leaf.data : null;
+function applyHintData(petId, data) {
   if (!data || typeof data !== 'object') return;
   const items = Array.isArray(data.items) ? data.items : [];
   const style = { offset: data.offset, size: data.size };
@@ -402,6 +401,10 @@ function applyHintLeaf(petId, leaf) {
     if (s.pet.id !== petId) continue;
     if (typeof s.setHint === 'function') s.setHint(items, style);
   }
+}
+
+function applyHintLeaf(petId, leaf) {
+  applyHintData(petId, leaf ? leaf.data : null);
 }
 
 /** 位置指令叶子 → 对应宠物挪过去（其他插件经 POST /position 写进 S）。
@@ -550,6 +553,16 @@ function startStateStream() {
       applyStateSnapshot(JSON.parse(event.data));
     } catch (error) {
       console.error('[dsh-pet] SSE state 解析失败：' + String(error));
+    }
+  });
+  // 宿主另发一条 hint 快照（带 offset/size）。副气泡只认这条，不再依赖 state diff 补。
+  source.addEventListener('hint', (event) => {
+    sawMessage = true;
+    try {
+      const data = JSON.parse(event.data);
+      if (data && typeof data === 'object') applyHintData(String(data.pet ?? ''), data);
+    } catch (error) {
+      console.error('[dsh-pet] SSE hint 解析失败：' + String(error));
     }
   });
   source.addEventListener('error', () => {

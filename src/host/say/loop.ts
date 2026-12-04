@@ -7,6 +7,7 @@
  * - 代数变了就整段让位：新的一句进来，旧回复剩下的句子直接不念。
  * - 配图挂最后一句：说完最后一句再出表情，不会抢在话前面。
  * - 嗓子没配好：整段当一个普通气泡写出去（不能因为没嗓子就不让人看见字）。
+ * - 某一句合成失败：这一句写字，接着念下一句；一句坏掉不许吞掉整段。
  *
  * 【11-26 模块化第 50 步】从 index.ts 搬出来。这段以前是 100 行、夹在「提前合成池」和
  * 「仲裁中心」中间，五条出声路径全走它，却一条断言都没有——只能在装机后靠耳朵听。
@@ -80,8 +81,6 @@ export interface SpeakLoop {
   runText(spec: LoopSpec, myEpoch: number): Promise<LoopOutcome>;
 }
 
-export const SYNTH_FAILED_LINE = '嗓子打结了，我先写给你看。';
-export const SYNTH_FAILED_MS = 2_000;
 export const MIN_BUBBLE_MS = 3_000;
 
 export function createSpeakLoop(deps: SpeakLoopDeps): SpeakLoop {
@@ -121,15 +120,21 @@ export function createSpeakLoop(deps: SpeakLoopDeps): SpeakLoop {
       const isLast = i === sentences.length - 1;
       const said = await jobs[i];
       if (!said) {
-        // 合成失败是「有气泡没声音」的头号嫌疑，必须留痕；剩下的字一次写出去。
-        deps.writeBubble(petId, source, withLevel({ text: SYNTH_FAILED_LINE, duration: SYNTH_FAILED_MS }));
+        // 合成失败是「有气泡没声音」的头号嫌疑，必须留痕。
+        // 这一句写字，后面的句子继续合成/播放；一句坏掉不能吞掉整段。
         deps.issue(`synth-failed pet=${petId} src=${source} i=${i}/${sentences.length} say=${line.slice(0, 24)}`);
-        if (myEpoch === deps.epoch()) {
-          const left = sentences.slice(i).join('');
-          deps.writeBubble(petId, source, withLevel(isLast && image ? { text: left, image } : { text: left }));
-          deps.claimOwner(petId, source);
-        }
-        return { ok: true };
+        if (myEpoch !== deps.epoch()) return { ok: false, interrupted: true };
+        deps.writeBubble(
+          petId,
+          source,
+          withLevel(
+            isLast && image
+              ? { text: line, image, imageDuration: deps.memeMs, duration: MIN_BUBBLE_MS }
+              : { text: line, duration: MIN_BUBBLE_MS },
+          ),
+        );
+        deps.claimOwner(petId, source);
+        continue;
       }
       const audioMs = deps.audioMs(said.audio);
       const duration = Math.max(MIN_BUBBLE_MS, audioMs + deps.tailMs);

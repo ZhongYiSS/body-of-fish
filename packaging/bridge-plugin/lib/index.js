@@ -353,6 +353,18 @@ export function apply(ctx) {
     return (agent && agent.session) || (handle && handle.session) || null
   }
 
+  /** 会话标题是动态事件 session/title，不是 header.title；从日志尾部取最后一条。 */
+  function titleOf(session, header) {
+    try {
+      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      for (let i = events.length - 1; i >= 0; i--) {
+        const ev = events[i]
+        if (ev?.type === 'session/title' && typeof ev.data?.title === 'string' && ev.data.title.trim() !== '') return ev.data.title
+      }
+    } catch {}
+    return String(session.title ?? header.title ?? '')
+  }
+
   /** 所有活着的会话（给设置页挑、给自动模式挑）。 */
   function listSessions() {
     const agents = agentsService()
@@ -368,7 +380,7 @@ export function apply(ctx) {
       out.push({
         id,
         cwd: String(header.cwd ?? ''),
-        title: String(header.title ?? ''),
+        title: String(titleOf(session, header)),
         status: String(agent?.status ?? ''),
         createdAt: String(header.createdAt ?? ''),
         updatedAt: String(header.updatedAt ?? ''),
@@ -1106,7 +1118,7 @@ async function refresh(){try{
   document.getElementById('maxText').value=d.config.maxText;
   const sel=document.getElementById('sessionId');sel.length=1;
   for(const s of d.sessions){const o=document.createElement('option');o.value=s.id;
-    o.textContent=(s.title||'')+' '+(s.cwd||'')+' · '+(s.status||'')+' · '+s.id.slice(-6);if(s.id===d.selected)o.selected=true;sel.appendChild(o)}
+    o.textContent=s.title||s.cwd||s.id;o.title=s.id;if(s.id===d.selected)o.selected=true;sel.appendChild(o)}
   if(d.config.sessionId)sel.value=d.config.sessionId;
   st.textContent=d.pet.ok?'桌宠在线（端口 '+d.pet.port+'）':'桌宠不在线';
 }catch(e){st.textContent='读取失败：'+e.message}}
@@ -1153,7 +1165,7 @@ async function refresh(){
       const li=document.createElement('li');
       const on=(s.id===d.config.sessionId)||(!d.config.sessionId&&s.id===d.selected);
       if(on)li.className='on';
-      li.innerHTML='<span class="mark">'+(on?'✓':'')+'</span><span class="t"></span><span class="m">'+(s.status||'')+' · '+s.id.slice(-6)+'</span>';
+      li.innerHTML='<span class="mark">'+(on?'✓':'')+'</span><span class="t"></span><span class="m">'+(s.status||'')+'</span>';
       li.querySelector('.t').textContent=label(s);
       li.title=(s.cwd||'')+'\\n'+s.id;
       li.addEventListener('click',()=>pick(s.id,label(s)));

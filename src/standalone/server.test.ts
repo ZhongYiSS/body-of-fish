@@ -292,6 +292,27 @@ describe('listenStandaloneServer —— 端口与关闭', () => {
   });
 });
 
+test('首次向导：壳和资源不要令牌也能打开，配置读写仍要令牌', async () => {
+  const server = await listenStandaloneServer({ routes: [], logger: silent, security, port: 0 });
+  const base = 'http://127.0.0.1:' + String(server.port);
+  try {
+    const page = await fetch(base + '/standalone-pet/setup');
+    assert.equal(page.status, 200);
+    assert.ok((page.headers.get('content-type') || '').includes('text/html'));
+    assert.ok((await page.text()).includes('id="pythonPath"'));
+
+    const script = await fetch(base + '/standalone-pet/setup.js');
+    assert.equal(script.status, 200);
+    assert.ok((script.headers.get('content-type') || '').includes('javascript'));
+    assert.ok((await script.text()).includes('/standalone-pet/asr-test'));
+
+    const settings = await fetch(base + '/standalone-pet/settings');
+    assert.equal(settings.status, 403);
+  } finally {
+    await server.close();
+  }
+});
+
 test('听写工具路由：麦克风、模型扫描、试听都要令牌，并如实转发参数', async () => {
   const calls: Array<{ root?: string; seconds?: number }> = [];
   const tools: EarTools = {

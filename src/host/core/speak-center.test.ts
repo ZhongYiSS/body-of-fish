@@ -26,10 +26,10 @@ function job(key: string, priority: SpeakJob['priority'], at = 1_000, text = '�
   };
 }
 
-test('等级：urgent > high > normal > low', () => {
-  assert.ok(SPEAK_RANK.urgent > SPEAK_RANK.high);
-  assert.ok(SPEAK_RANK.high > SPEAK_RANK.normal);
-  assert.ok(SPEAK_RANK.normal > SPEAK_RANK.low);
+test('等级：urgent > normal(3级) > high(2级) > low', () => {
+  assert.ok(SPEAK_RANK.urgent > SPEAK_RANK.normal);
+  assert.ok(SPEAK_RANK.normal > SPEAK_RANK.high);
+  assert.ok(SPEAK_RANK.high > SPEAK_RANK.low);
 });
 
 test('urgent 收下并清空排队的（手动动作大于一切）', () => {
@@ -64,7 +64,7 @@ test('同一个 key 不重复排', () => {
   assert.equal(out.reason, 'duplicate');
 });
 
-test('高等级进来会顺手清掉排着的 low', () => {
+test('比 low 高的进来会顺手清掉排着的 low', () => {
   const out = admitSpeak(null, [job('a', 'low'), job('b', 'normal')], job('c', 'high'));
   assert.equal(out.accepted, true);
   assert.deepEqual(
@@ -94,7 +94,7 @@ test('超过上限丢「等级最低、同级最老」', () => {
 
 test('自己就是被挤掉的那条时返回 queue-full-low', () => {
   const pending = [job('a', 'high', 1_000), job('b', 'high', 2_000), job('c', 'high', 3_000)];
-  const out = admitSpeak(null, pending, job('d', 'normal', 4_000));
+  const out = admitSpeak(null, pending, job('d', 'low', 4_000));
   assert.equal(out.accepted, false);
   assert.equal(out.reason, 'queue-full-low');
   assert.deepEqual(
@@ -124,13 +124,13 @@ test('排队老化：刚好 12 秒还不算过期', () => {
 test('pickNext 先挑等级高的，同级挑老的', () => {
   const pending = [job('a', 'normal', 5_000), job('b', 'high', 9_000), job('c', 'normal', 1_000)];
   const picked = pickNext(pending);
-  assert.equal(picked.next?.key, 'b');
+  assert.equal(picked.next?.key, 'c');
   assert.deepEqual(
     picked.rest.map((item) => item.key),
-    ['a', 'c'],
+    ['a', 'b'],
   );
   const second = pickNext(picked.rest);
-  assert.equal(second.next?.key, 'c');
+  assert.equal(second.next?.key, 'a');
 });
 
 test('speakBudgetMs：短句 12 秒起底，长句封顶 60 秒', () => {

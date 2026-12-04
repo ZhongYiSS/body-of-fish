@@ -38,8 +38,10 @@ export interface SpeakJob {
 
 export const SPEAK_RANK: Record<SpeakPriority, number> = {
   low: 1,
-  normal: 2,
-  high: 3,
+  // 注意：high 是 2 级「主动」，normal 是 3 级「对话」；五级台阶里 3 比 2 高。
+  // 名字是历史叫法，排序只认这里的数字，别按字面把 high 当成比 normal 高。
+  high: 2,
+  normal: 3,
   urgent: 4,
 };
 

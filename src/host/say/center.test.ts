@@ -119,7 +119,7 @@ test('合成一直不回来：保底闸到点强行撒手（不推代数的 stop
 test('念到一半被打断：Promise 以 interrupted 兑现，队列清空', async () => {
   const { center, trace } = harness({ text: () => new Promise<SpeakOutcome>(() => {}) });
   const first = center.say(sayReq());
-  const second = center.say(sayReq({ text: '第二句' }));
+  const second = center.say(sayReq({ text: '第二句', priority: 'high' }));
   assert.equal(center.busy(), true);
   assert.ok(center.pendingCount() >= 1, '第二句在排队');
   const bumpsBefore = trace.bumps;

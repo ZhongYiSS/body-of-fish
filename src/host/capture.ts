@@ -27,6 +27,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { ddaInput, ddaVf } from './capture-source';
 
@@ -41,8 +42,11 @@ import { ddaInput, ddaVf } from './capture-source';
  * 现在：按候选顺序找第一份**带 ddagrab** 的；一份都没有才退回「存在的那份 + gdigrab」。
  * 探测结果缓存，只在第一次调用时跑一次 `ffmpeg -filters`（约 30~80ms）。
  */
+const BUNDLED_FFMPEG = fileURLToPath(new URL('../runtime/ffmpeg.exe', import.meta.url));
+
 const FFMPEG_CANDIDATES: readonly string[] = [
   process.env.DSH_PET_FFMPEG?.trim() ?? '',
+  BUNDLED_FFMPEG,
   join(homedir(), '.dsh', 'tools', 'ffmpeg', 'bin', 'ffmpeg.exe'),
   'ffmpeg',
 ].filter((item) => item !== '');

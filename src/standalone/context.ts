@@ -108,6 +108,10 @@ export interface StandaloneContextOptions {
     settingsUrl(): string;
     /** AI 设置页（含令牌的完整地址） */
     aiSettingsUrl(): string;
+    /** 首次运行向导（含令牌；不需要向导时返回空串） */
+    setupUrl(): string;
+    /** 设置里选的 Python 解释器；空串 = 用 PATH */
+    pythonPath(): string;
     /** 整个桌宠退出（不只是关掉桌面小窗） */
     quit(): void;
     /**

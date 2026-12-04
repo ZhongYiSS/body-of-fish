@@ -26,6 +26,7 @@ test('SSE 明细事件要解 {counter, data} 信封', () => {
   assert.ok(block.includes('const leafData = (leaf: unknown): Record<string, unknown> => {'), '缺 leafData()');
   assert.ok(block.includes('const said = leafData(pet.say);'), 'say 没解信封');
   assert.ok(!block.includes('const said = pet.say ?? {};'), 'say 还在直接读 pet.say');
-  assert.ok(block.includes('const hintItems = leafData(pet.hint).items ?? [];'), 'hint 没解信封');
+  assert.ok(block.includes('const hintData = leafData(pet.hint);'), 'hint 没解信封');
+  assert.ok(block.includes('Array.isArray(hintData.items)'), 'hint items 没从信封里取');
   assert.ok(!block.includes('pet.hint?.items'), 'hint 还在直接读 pet.hint?.items');
 });

@@ -30,7 +30,6 @@ const makeDeps = (
     modelSeesImages: async () => true,
     eyesReady: () => ({ ready: true }),
     eyesLook: async () => ({ text: '一个记事本' }),
-    hold: async () => false,
     handoff: async () => false,
     speak: async (description) => {
       trap.said.push(description);
@@ -44,20 +43,14 @@ const makeDeps = (
   return { deps, trap };
 };
 
-test('合并模式：不跑识图，按住时带图且允许没有描述', async () => {
-  const { deps, trap } = makeDeps({
-    hold: async (_shot, description, _fallback, options) => {
-      trap.steps.push(`hold:${description}:${String(options.attachImage)}:${String(options.described)}`);
-      return true;
-    },
-  });
+test('合并模式：不跑识图，图随话走、允许没有描述', async () => {
+  const { deps, trap } = makeDeps();
   const result = await runLook(deps);
   assert.equal(result.ok, true);
   assert.ok(trap.steps.includes('eyes-skip'), '合并模式要跳识图');
   assert.ok(!trap.steps.includes('eyes'), '不该跑识图');
-  assert.ok(trap.steps.includes('hold::true:false'), '按住要 attachImage=true、described=false');
-  assert.deepEqual(trap.said, [], '按住这一拍不该自己说');
-  assert.deepEqual(trap.bubbles, ['（这张图先记着，你说话就一起说）']);
+  assert.deepEqual(trap.said, [''], '合并模式描述为空也要说');
+  assert.deepEqual(trap.bubbles, []);
   assert.equal(trap.endCalls, 1, '灯要收');
 });
 
@@ -105,6 +98,21 @@ test('没截到图 / 识图空话：都算失败，不往下走', async () => {
   assert.equal((await runLook(a.deps)).message, '还没截到图');
   const b = makeDeps({ mergeFlag: () => false, eyesLook: async () => ({ text: '  ' }) });
   assert.equal((await runLook(b.deps)).message, '识图没说出画面');
+});
+
+test('被新请求顶掉：不冒失败气泡，标成 cancelled，灯照样收', async () => {
+  const { deps, trap } = makeDeps({
+    speak: async () => {
+      throw new Error('这次调用被取消了');
+    },
+    isCancelled: (error) => error instanceof Error && error.message === '这次调用被取消了',
+  });
+  const result = await runLook(deps);
+  assert.equal(result.ok, false);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.message, '这次调用被取消了');
+  assert.deepEqual(trap.bubbles, []);
+  assert.equal(trap.endCalls, 1);
 });
 
 test('抛异常也走 fail，灯照样收', async () => {

@@ -9,7 +9,15 @@
  */
 import type { Level } from './types';
 
-export type MindSession = 'main' | 'screen';
+export type MindSession = 'main' | 'screen' | 'look';
+
+/** 同会话/更高优先的新请求把这一轮顶掉了：调用方据此不冒「失败」气泡。 */
+export class MindCancelledError extends Error {
+  constructor() {
+    super('这次调用被取消了');
+    this.name = 'MindCancelledError';
+  }
+}
 
 interface Running {
   session: MindSession;

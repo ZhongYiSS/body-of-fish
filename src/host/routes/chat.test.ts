@@ -1,6 +1,6 @@
 /**
- * 跟宠物互动三条（routes/chat.ts）的行为测试：requirePet 的 surface 只在 POST 校验、`?rounds=` 的边界、
- * POST 的三道文本闸（空 / 全空白 / 超 2000 字）、三条都把异常折成 200+ok:false。
+ * 跟宠物互动四条（routes/chat.ts）的行为测试：requirePet 的 surface 只在 POST 校验、`?rounds=` 的边界、
+ * POST 的三道文本闸（空 / 全空白 / 超 2000 字）、四条都把异常折成 200+ok:false。
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +35,7 @@ function makeDeps(over: Partial<ChatRouteDeps> = {}) {
       return { ok: true, say: '嗯' };
     },
     lookNow: async () => { calls.push('look'); return { ok: true, text: '看到桌面' }; },
+    captureLook: async () => { calls.push('capture'); return { ok: true, shot: 'D:/shot.jpg' }; },
     companionTick: async () => { calls.push('tick'); return { ok: true, tick: 'whisper', temporary: true }; },
     ...over,
   };
@@ -130,6 +131,31 @@ describe('/look-now 与 /companion-tick', () => {
     assert.deepEqual(bad.obj, { ok: false, reason: 'look-error', message: '截屏失败' });
   });
 
+  it('/look-now：held=1 才用按下时那张；旧 hold=0 不认', async () => {
+    const seen: unknown[][] = [];
+    const { deps } = makeDeps({
+      lookNow: async (...args: unknown[]) => {
+        seen.push(args);
+        return { ok: true };
+      },
+    });
+    await handleChatRoutes('look-now', 'POST', U('look-now', '?pet=main&held=1'), undefined, deps);
+    await handleChatRoutes('look-now', 'POST', U('look-now', '?pet=main&hold=0'), undefined, deps);
+    await handleChatRoutes('look-now', 'POST', U('look-now', '?pet=main'), undefined, deps);
+    assert.deepEqual(seen, [[true], [false], [false]]);
+  });
+
+  it('/look-capture：只认 POST，结果原样回；炸了折 look-capture-error', async () => {
+    const a = makeDeps();
+    assert.equal(asJson(await handleChatRoutes('look-capture', 'GET', U('look-capture', '?pet=main'), undefined, a.deps)).status, 405);
+    const ok = asJson(await handleChatRoutes('look-capture', 'POST', U('look-capture', '?pet=main'), '{}', a.deps));
+    assert.deepEqual(ok.obj, { ok: true, shot: 'D:/shot.jpg' });
+
+    const boom = makeDeps({ captureLook: async () => { throw new Error('截屏失败'); } });
+    const bad = asJson(await handleChatRoutes('look-capture', 'POST', U('look-capture', '?pet=main'), '{}', boom.deps));
+    assert.deepEqual(bad.obj, { ok: false, reason: 'look-capture-error', message: '截屏失败' });
+  });
+
   it('/companion-tick：成功回 tick 与 temporary 标记', async () => {
     const { deps } = makeDeps();
     const res = asJson(await handleChatRoutes('companion-tick', 'POST', U('companion-tick', '?pet=main'), undefined, deps));
@@ -154,7 +180,7 @@ describe('/look-now 与 /companion-tick', () => {
   });
 });
 
-describe('三条以外', () => {
+describe('四条以外', () => {
   it('→ undefined', async () => {
     const { deps } = makeDeps();
     assert.equal(await handleChatRoutes('say', 'POST', U('say'), '{}', deps), undefined);

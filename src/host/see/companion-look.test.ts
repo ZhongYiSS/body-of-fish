@@ -20,7 +20,6 @@ const makeDeps = (
     merged: async () => false,
     eyesReady: () => ({ ready: true }),
     eyesLook: async () => ({ text: '一个记事本，上面写着待办' }),
-    hold: async () => false,
     handoff: async () => false,
     speak: async (description) => {
       trap.said.push(description);
@@ -99,20 +98,6 @@ test('识图抛错当成这一拍不说话', async () => {
   });
   assert.equal(await companionLook(deps, 'D:/tmp/shot.jpg', live), '');
   assert.ok(trap.debug.some((line) => line.includes('超时')));
-  assert.equal(trap.dropped, 1);
-});
-
-test('按住了等他说话：不叫模型、不自己说', async () => {
-  const held: string[] = [];
-  const { deps, trap } = makeDeps({
-    hold: async (shot, description) => {
-      held.push(shot, description);
-      return true;
-    },
-  });
-  assert.equal(await companionLook(deps, 'D:/tmp/shot.jpg', live), '');
-  assert.deepEqual(held, ['D:/tmp/shot.jpg', '一个记事本，上面写着待办']);
-  assert.equal(trap.asks.length, 0);
   assert.equal(trap.dropped, 1);
 });
 

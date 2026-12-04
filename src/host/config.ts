@@ -566,18 +566,12 @@ function asrSectionField(own: unknown, label: string): { asr?: Record<string, un
 }
 
 /**
- * look 段：`holdForSpeech` —— 接入 DSH 时「看一眼」要不要按住等一句话一起发。
- * 【汐儿 · 11-25 m00937】哥哥要一个单独的开关：不想等 8 秒就关掉，看完立刻只投描述。
- * 默认 true（按住等），陪伴那条路不受它影响。
+ * look 段：`sendImage` / `visionWithChat` —— 「真发图」和「看图直接用对话模型」。
  */
 function lookSectionField(own: unknown, label: string): { look?: Record<string, unknown> } {
   if (own === null || typeof own !== 'object' || Array.isArray(own)) return {};
   const src = own as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  if (src.holdForSpeech !== undefined && src.holdForSpeech !== null) {
-    if (typeof src.holdForSpeech === 'boolean') out.holdForSpeech = src.holdForSpeech;
-    else warnOnce(label + ':look.holdForSpeech', '「' + label + '」的 look.holdForSpeech 非法，已忽略');
-  }
   // 【11-25 任务 5】sendImage：「真发图」——把截图本身也交给模型（默认关，模型不声明能看图就不发）
   if (src.sendImage !== undefined && src.sendImage !== null) {
     if (typeof src.sendImage === 'boolean') out.sendImage = src.sendImage;

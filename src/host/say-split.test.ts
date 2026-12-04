@@ -21,6 +21,14 @@ test('只有标点的碎片丢掉（连着的省略号不该冒一个空气泡�
   assert.deepEqual(splitSentences('……'), ['……']);
 });
 
+test('收尾引号/括号碎片并进相邻句，不单独占一句', () => {
+  // 右引号 + 省略号曾经单独成片，字节数不够，被判成嗓子失败
+  assert.deepEqual(splitSentences('差……」……'), ['差……」……']);
+  // 落在开头的纯标点也不许单独成句，并到后面第一句
+  assert.deepEqual(splitSentences('」……下一句。'), ['」……下一句。']);
+  assert.deepEqual(splitSentences('真的吗……」……那就好。'), ['真的吗……」……', '那就好。']);
+});
+
 test('英文与换行也认（模型偶尔混着说）', () => {
   assert.deepEqual(splitSentences('好呀!\nLet me check? 没问题。'), ['好呀!', 'Let me check?', '没问题。']);
 });

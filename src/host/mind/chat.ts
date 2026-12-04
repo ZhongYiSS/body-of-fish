@@ -63,7 +63,8 @@ export interface ChatDeps {
   memoryBlock(text: string): Promise<string>;
   setEarPhase(phase: 'idle' | 'think'): void;
   findPet(petId: string): ChatPeer | undefined;
-  takeHeld(): ChatHeld | null;
+  /** 取出刚按下的那一张（可能是截图还在路上，等它一下；没有就 null） */
+  takeHeld(): Promise<ChatHeld | null>;
   /** 「真发图」总闸（设置里那条） */
   sendImageEnabled(): boolean;
   /** 把截图变成模型能吃的一格；不认图 / 读不到就给一句提示 */
@@ -110,7 +111,7 @@ export async function chatWithPet(deps: ChatDeps, petId: string, text: string): 
   // **明确失败：不生成、不写记忆也不写叶子**，否则 memory.json 里会永久留下一个已删宠物的分桶。
   if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
   // 刚按住的「一眼看」：接 DSH 时图 + 这句拼成一条发过去；本地模式把描述并进提问
-  const held = deps.takeHeld();
+  const held = await deps.takeHeld();
   const question = chatQuestion(text, held);
   // 「真发图」：开关开着（或这一眼要求带图）、模型能吃图、截图还在，才把图交给模型
   const images: unknown[] = [];

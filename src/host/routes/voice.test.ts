@@ -94,7 +94,7 @@ describe('说话三条门', () => {
     const { deps, rec } = makeDeps();
     const res = asJson(await handleVoiceRoutes('stop-loud', 'POST', at('stop-loud'), undefined, deps));
     assert.deepEqual(res.obj, { ok: true });
-    assert.deepEqual(rec.interrupted, ['manual']);
+    assert.deepEqual(rec.interrupted, ['user-input']);
   });
 
   it('/say-loud：空文本/全空白回 400，一个字都不合成', async () => {

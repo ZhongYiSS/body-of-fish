@@ -111,8 +111,8 @@ const patchSchema = z
     asrApiKey: z.string().trim().max(8192).optional(),
     /** 显式清掉听写用的 key（空串本身按「不修改」处理） */
     clearAsrApiKey: z.boolean().optional(),
-    // 【汐儿 · 11-25 m00937】接入 DSH 时「看一眼」要不要按住等一句话一起发（顶层 look.holdForSpeech，默认开）
-    lookHoldForSpeech: z.boolean().optional(),
+    /** 用户选的 Python 解释器（绝对路径）；空 = 用 PATH / DSH_PET_PYTHON */
+    pythonPath: z.string().trim().max(1024).optional(),
     // 【11-25 任务 5】「真发图」：一眼看的截图本身也交给模型（顶层 look.sendImage，默认关）
     lookSendImage: z.boolean().optional(),
     // 【11-26 任务 5 合并】看图直接用对话模型（不单独跑识图），顶层 look.visionWithChat，默认关
@@ -233,8 +233,8 @@ export type PetSettingsPatch = z.infer<typeof patchSchema>;
 export interface PetSettingsService {
   /** 当前值（扁平，直接给页面填表；缺省值已按宿主默认补齐） */
   getSettings(): Record<string, unknown>;
-  /** 只写白名单字段；返回保存后的当前值 */
-  saveSettings(input: unknown): Promise<Record<string, unknown>>;
+  /** 只写白名单字段；返回保存后的当前值。`reload: false` 只落盘、不重启桌面（向导用）。 */
+  saveSettings(input: unknown, options?: { reload?: boolean }): Promise<Record<string, unknown>>;
   /**
    * 配置里的 `model` 段原文（看图 / 声音 / 对话那张描述），仅供「模型方案」快照用。
    * 不是给页面看的：页面要的那份在 getSettings() 里已经拍平了。
@@ -394,6 +394,10 @@ export function viewOf(config: unknown): Record<string, unknown> {
       const value = asDict(root.asr)?.localModel;
       return typeof value === 'string' ? value : '';
     })(),
+    pythonPath: ((): string => {
+      const value = asDict(root.python)?.path;
+      return typeof value === 'string' ? value : '';
+    })(),
     asrBaseUrl: ((): string => {
       const value = asDict(root.asr)?.baseUrl;
       return typeof value === 'string' ? value : '';
@@ -434,8 +438,6 @@ export function viewOf(config: unknown): Record<string, unknown> {
     ceilingBounce: asBool(physics?.ceilingBounce, FALLBACK.ceilingBounce),
     throwPower: asNumber(physics?.throwPower, FALLBACK.throwPower, 0.05, 5),
     whisperEnabled: asBool(pet?.whisperEnabled, FALLBACK.whisperEnabled),
-    // 「看一眼按住等话」默认开（配置里没写就是开）
-    lookHoldForSpeech: asBool(asDict(root.look)?.holdForSpeech, true),
     // 「真发图」默认关（配置里没写就是关）
     lookSendImage: asBool(asDict(root.look)?.sendImage, false),
     // 「看图直接用对话模型」默认关（配置里没写就是关）
@@ -608,9 +610,6 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
   if (patch.lookSendImage !== undefined) {
     next.look = { ...(asDict(next.look) ?? {}), sendImage: patch.lookSendImage };
   }
-  if (patch.lookHoldForSpeech !== undefined) {
-    next.look = { ...(asDict(next.look) ?? {}), holdForSpeech: patch.lookHoldForSpeech };
-  }
   if (patch.lookVisionWithChat !== undefined) {
     next.look = { ...(asDict(next.look) ?? {}), visionWithChat: patch.lookVisionWithChat };
   }
@@ -652,6 +651,15 @@ export function applyPatch(config: Dict, patch: PetSettingsPatch): Dict {
     if (patch.clearAsrApiKey === true) delete asr.apiKey;
     else if (patch.asrApiKey !== undefined && patch.asrApiKey !== '') asr.apiKey = patch.asrApiKey;
     next.asr = asr;
+  }
+  // Python 解释器（顶层 python.path）：向导和设置页共用；空串 = 删掉，回到 PATH。
+  if (patch.pythonPath !== undefined) {
+    const python: Dict = { ...(asDict(next.python) ?? {}) };
+    const value = patch.pythonPath.trim();
+    if (value !== '') python.path = value;
+    else delete python.path;
+    if (Object.keys(python).length > 0) next.python = python;
+    else delete next.python;
   }
   // 联网查的来源（【汐儿 · 11-22 m35769】）：free / deepseek，可改地址、可填别的兼容接口与 key。
   // 空串 = 不改（与密钥同口径）；key 想清掉就把 clearSearchApiKey 打开。
@@ -1110,7 +1118,7 @@ export function createPetSettingsService(file: string, onChange?: () => void): P
     getSettings() {
       return { ...viewOf(read()), revision: configRevision(file) };
     },
-    async saveSettings(input: unknown) {
+    async saveSettings(input: unknown, options?: { reload?: boolean }) {
       const patch = validatePetSettings(input);
       // 页面带回来的版本戳对不上 = 这中间有人改过配置（双开设置页 / 手改文件），拒存而不是覆盖
       if (patch.baseRevision !== undefined && patch.baseRevision !== configRevision(file)) {
@@ -1119,7 +1127,7 @@ export function createPetSettingsService(file: string, onChange?: () => void): P
       // 保存必须用**严格读**：读不出来就抛，交给 server 回 409，绝不拿 {} 重建
       const next = applyPatch(readConfig(file), patch);
       writePrivateJson(file, next);
-      onChange?.();
+      if (options?.reload !== false) onChange?.();
       return { ...viewOf(next), revision: configRevision(file) };
     },
     readModelSection() {

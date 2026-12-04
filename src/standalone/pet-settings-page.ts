@@ -92,8 +92,6 @@ export const petSettingsPage = `<!doctype html>
 <input id="visionApiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥">
 <label class="check"><input id="clearVisionApiKey" type="checkbox"> 清除识图自己的密钥（回落对话模型那把）</label>
 <label class="check"><input id="clearVisionAddress" type="checkbox"> 清除识图自己的地址（本地地址 + 云端接口，回落对话模型）</label>
-<label class="check"><input id="lookHoldForSpeech" type="checkbox"> 看一眼先按住，等这句话一起说（接不接 DSH 都一样）</label>
-<p class="hint">开着：Alt+G 看完不立刻投，等你紧接着说话就把截图和这句话合成一条发过去（你说多久就等多久，最多 60 秒）；不吭声就等 8 秒后只投描述。关掉：看完立刻只投描述。陪伴那个开关不受影响。</p>
 <label class="check"><input id="lookSendImage" type="checkbox"> 真发图：把截图本身也交给模型，不只是文字描述</label>
 <p class="hint">只在<b>模型能看图</b>时才真的发：接 DSH 时看模型声明（没有 image 输入就只发描述）；独立模式问不出来，先点下面那个按钮试一次，接口不收图就自动退回只发描述。开着费 token，图越大越贵；视频通话那种连续截图不会走这条。</p>
 <label class="check"><input id="lookVisionWithChat" type="checkbox"> 看图直接用对话模型（不单独跑识图）</label>
@@ -132,6 +130,10 @@ export const petSettingsPage = `<!doctype html>
 <p class="hint">GPT-SoVITS 靠「参考音 + 它说的那句话」定音色，两个都要填、且必须对得上；标准接口不用管这两栏。「Windows 自带」离线免费、是机器音；「Edge 在线」不用填地址和 key、要联网。云端时接口地址与密钥可以单独填，留空就沿用对话模型那一份。</p>
 </div>
 <div class="mpane" data-mpane="asr">
+<fieldset><legend>Python 解释器</legend>
+<div class="pair"><label for="pythonPath">python.exe 的绝对路径</label><input id="pythonPath" type="text" maxlength="1024" spellcheck="false" placeholder="例如 C:\\Python312\\python.exe；留空 = 用 PATH 里的 python"></div>
+<p class="hint">听写靠本机的 Python + faster-whisper。装过多个版本就填那个装过 faster-whisper 的 python.exe；填完保存，下次听写就会用它。选不了文件就直接粘路径。</p>
+</fieldset>
 <fieldset><legend>听写模型</legend>
 <div class="pair"><label for="asrMode">用哪个</label><select id="asrMode"><option value="local">本地模型（faster-whisper）</option><option value="remote">联网模型（OpenAI 兼容 /audio/transcriptions）</option></select></div>
 <p class="hint" id="asr-current">当前：还没选听写模型</p>
@@ -201,16 +203,12 @@ export const petSettingsPage = `<!doctype html>
 <p class="hint">她看一眼屏幕，然后按「即时陪伴」的口气说一句。留空 = 用自带的默认提示词。</p>
 <label for="watchPrompt">陪伴用的提示词（留空 = 用默认）</label>
 <textarea id="watchPrompt" rows="16" maxlength="16000" spellcheck="false" placeholder="留空则使用自带的默认提示词。"></textarea>
-<p class="hint">可用占位符：<code>{{persona}}</code> 人设、<code>{{picture}}</code> 图说明、<code>{{window}}</code> 窗口 / 网页 / 视频名、<code>{{bili}}</code> B站剧情梗概、<code>{{brief}}</code> 现况、<code>{{events}}</code> 最近事件、<code>{{recent}}</code> 刚才的观察、<code>{{said}}</code> 上次开口、<code>{{idle}}</code> 他的状态、<code>{{impNeed}}</code> 这一档的重要性门槛。不要的占位符可以直接删掉。
+<p class="hint">可用占位符：<code>{{persona}}</code> 人设、<code>{{picture}}</code> 图说明、<code>{{window}}</code> 窗口 / 网页 / 视频名、<code>{{bili}}</code> B站剧情梗概（暂未完工）、<code>{{brief}}</code> 现况、<code>{{events}}</code> 最近事件、<code>{{recent}}</code> 刚才的观察、<code>{{said}}</code> 上次开口、<code>{{idle}}</code> 他的状态、<code>{{impNeed}}</code> 这一档的重要性门槛。不要的占位符可以直接删掉。
 <button id="watch-prompt-reset" type="button" class="mini">恢复这一栏的默认</button></p>
-<label for="subtitleSessData">B站登录信息（SESSDATA）</label>
-<input id="subtitleSessData" type="password" autocomplete="off" maxlength="4096" placeholder="粘贴 SESSDATA 的值，或整段 SESSDATA=…；留空 = 不抓字幕">
-<label class="check"><input id="clearSubtitleSessData" type="checkbox"> 清除已保存的 SESSDATA</label>
-<p class="hint">这是 B站登录凭证（一个 cookie），<b>不是账号密码</b>。填了之后看 B站视频，她会去抓「你现在播放位置前后两分钟」的字幕当参考，台词和剧情就能对上；留空就只看画面。</p>
-<p class="hint"><b>怎么拿</b>：① 用浏览器打开 bilibili.com 并确认已登录；② 按 F12 打开开发者工具；③ 在 Edge 里点「应用程序 / Application」→ 左侧「Cookies / Cookie」→ <code>https://www.bilibili.com</code>；④ 在列表里找到名字是 <code>SESSDATA</code> 的那一行，复制它「值 / Value」那一列（一长串，里面有 <code>%2C</code> 之类的编码）。</p>
-<p class="hint"><b>怎么填</b>：直接把那一长串值粘进来就行，要不要带 <code>SESSDATA=</code> 前缀都可以；粘整段 cookie 也行。填完点下面的保存。</p>
-<p class="hint"><b>安全</b>：只存在本机配置文件里，只会发给 bilibili.com 自己的接口（拿字幕、看你看到哪了），不会发给别的服务，也不会写进日志。同学拿到就等于拿到了你这个账号的登录态，别外传。</p>
-<p class="hint"><b>什么时候会失效</b>：B站过一阵会让登录态过期（退出登录也会）。如果她不提字幕了，先回这里换一个新的。另外只有本来就带字幕（CC / AI 字幕）的视频才抓得到，纯音乐、直播、很多老视频本来就没有。</p>
+<label for="subtitleSessData">B站字幕（暂未完工）</label>
+<input id="subtitleSessData" type="password" autocomplete="off" maxlength="4096" disabled placeholder="暂未完工">
+<label class="check"><input id="clearSubtitleSessData" type="checkbox" disabled> 清除已保存的 SESSDATA（暂未完工）</label>
+<p class="hint"><b>暂未完工</b>：这一版先不单独抓 B站字幕。已保存的登录信息不会再用，也不会删；看画面、截图和其他陪伴功能不受影响。</p>
 <label for="watchDetailPrompt">「回看」提示词（留空 = 用默认；占位符 <code>{{question}}</code>）</label>
 <textarea id="watchDetailPrompt" rows="4" maxlength="4000" spellcheck="false" placeholder="留空则使用自带的默认提示词。"></textarea>
 <p class="hint"><button id="watch-detail-reset" type="button" class="mini">恢复这一栏的默认</button></p>
@@ -452,7 +450,7 @@ export const petSettingsScript = `
       'visionBaseUrl', 'voiceHeaders', 'ttsHeaders', 'voiceMode', 'voiceProtocol', 'voiceEndpoint', 'voiceModel', 'voiceBaseUrl',
       'voiceRefAudio', 'voicePromptText', 'voiceVolume', 'voiceStaleSec', 'voiceGapMs',
       'contextRollChars', 'contextCardInject', 'mouthQueueMax',
-      'searchBaseUrl', 'searchModel', 'asrLocalRoot', 'asrLocalModel', 'asrBaseUrl', 'asrModel',
+      'searchBaseUrl', 'searchModel', 'pythonPath', 'asrLocalRoot', 'asrLocalModel', 'asrBaseUrl', 'asrModel',
       'earInputDevice', 'earHotkey', 'peekHotkey', 'sayHotkey']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
@@ -476,7 +474,7 @@ export const petSettingsScript = `
     for (const id of ['size', 'marginX', 'marginY', 'fontSize', 'gravity', 'restitution', 'groundFriction', 'throwPower']) {
       const el = get(id); if (el && data[id] !== undefined) el.value = String(data[id]);
     }
-    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'earResident', 'lookHoldForSpeech', 'lookSendImage', 'lookVisionWithChat']) {
+    for (const id of ['desktopVisible', 'fixedEnabled', 'confineToScreen', 'followPet', 'ceilingBounce', 'earResident', 'lookSendImage', 'lookVisionWithChat']) {
       const el = get(id); if (el) el.checked = data[id] === true;
     }
     // 听写：模式、本地模型下拉、key 状态；地址/模型已在上面按文本框回填
@@ -539,13 +537,15 @@ export const petSettingsScript = `
     }
     const sess = get('subtitleSessData');
     if (sess) {
-      // 登录凭证不回显：只告诉有没有，留空不动，要清掉勾下面那个框
+      // 【汐儿 · 12-03】B站字幕暂未完工：不显示旧凭证，也不给入口改。
       sess.value = '';
-      sess.placeholder = data.hasSubtitleSessData
-        ? '已保存 · 不回显；填新值覆盖，留空不改'
-        : '粘贴 SESSDATA 的值，或整段 SESSDATA=…；留空 = 不抓字幕';
+      sess.disabled = true;
+      sess.placeholder = '暂未完工';
       const clear = get('clearSubtitleSessData');
-      if (clear) clear.checked = false;
+      if (clear) {
+        clear.checked = false;
+        clear.disabled = true;
+      }
     }
     if (data.watchPromptDefault || data.watchDetailPromptDefault) {
       watchDefaults = {
@@ -609,13 +609,14 @@ export const petSettingsScript = `
       groundFriction: Number(get('groundFriction').value), throwPower: Number(get('throwPower').value),
       ceilingBounce: get('ceilingBounce').checked, earResident: get('earResident').checked,
       earInputDevice: get('earInputDevice') ? get('earInputDevice').value : '',
+      pythonPath: get('pythonPath') ? get('pythonPath').value.trim() : undefined,
       asrMode: get('asrMode') ? get('asrMode').value : undefined,
       asrLocalRoot: get('asrLocalRoot') ? get('asrLocalRoot').value.trim() : undefined,
       asrLocalModel: get('asrLocalModel') ? get('asrLocalModel').value : undefined,
       asrBaseUrl: get('asrBaseUrl') ? get('asrBaseUrl').value.trim() : undefined,
       asrModel: get('asrModel') ? get('asrModel').value.trim() : undefined,
       clearAsrApiKey: get('clearAsrApiKey') ? get('clearAsrApiKey').checked : undefined,
-      lookHoldForSpeech: get('lookHoldForSpeech').checked, lookSendImage: get('lookSendImage').checked,
+      lookSendImage: get('lookSendImage').checked,
       lookVisionWithChat: get('lookVisionWithChat').checked,
       persona: get('persona').value.trim(),
       visionMode: get('visionMode').value, visionEndpoint: get('visionEndpoint').value.trim(),

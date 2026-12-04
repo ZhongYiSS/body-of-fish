@@ -39,6 +39,32 @@ const HAS_CONTENT = /[^\s。！？!?；;…]/;
  * 这样 `真的吗……` 里的两个省略号会跟着同一句走，不会被切成 `真的吗…` + 一个空片。
  */
 const PIECE = /[^。！？!?；;…\n]+[。！？!?；;…\n]*/g;
+/**
+ * 只有壳、没有可发音内容的碎片（右引号、括号、省略号）：并到相邻句里。
+ * 这类碎片如果单独送去合成，字节数远远不够 2,000，会被判成嗓子失败；
+ * 但它不是独立的一句，不该占掉后面句子的声音。
+ */
+const HAS_SPEECH = /[\p{L}\p{N}]/u;
+
+function mergePunctuationOnly(parts: string[]): string[] {
+  if (parts.length <= 1) return parts;
+  const out: string[] = [];
+  let lead = '';
+  for (const part of parts) {
+    if (!HAS_SPEECH.test(part)) {
+      if (out.length > 0) out[out.length - 1] += part;
+      else lead += part;
+      continue;
+    }
+    out.push(lead + part);
+    lead = '';
+  }
+  if (lead !== '') {
+    if (out.length > 0) out[out.length - 1] += lead;
+    else out.push(lead);
+  }
+  return out;
+}
 
 export function splitSentences(text: string, maxParts: number = DEFAULT_MAX_SAY_PARTS): string[] {
   const trimmed = String(text ?? '').trim();
@@ -50,8 +76,9 @@ export function splitSentences(text: string, maxParts: number = DEFAULT_MAX_SAY_
   if (parts.length === 0) return [trimmed];
 
   const limit = Math.max(1, Math.floor(maxParts));
+  const merged = mergePunctuationOnly(parts);
   // 先按 80 字把每个句子切短（长句不切会整段合成）
-  const short = mergeFillers(parts.flatMap((piece) => splitLong(piece, MAX_SEGMENT_CHARS)));
+  const short = mergeFillers(merged.flatMap((piece) => splitLong(piece, MAX_SEGMENT_CHARS)));
   if (short.length <= limit) return short;
   const head = short.slice(0, limit - 1);
   // 超出的部分并进最后一句；并完还超 80 就继续硬截（保每段 ≤80）

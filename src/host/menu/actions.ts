@@ -29,7 +29,6 @@ export interface MenuActionDeps {
   /** 手动点「看一眼」累计次数 +1（菜单状态行「看过 N 次」） */
   bumpLook(): void;
   refreshPetMenu(): void;
-  lookHoldEnabled(): boolean;
   updateUserConfig(mutate: (raw: Record<string, unknown>) => void): void;
   /** main 的宠物配置（status / 取景两处要现读） */
   mainConf(): Record<string, unknown>;
@@ -48,8 +47,8 @@ export interface MenuActionDeps {
   stopWatch(): void;
   voiceSpeakOn(): boolean;
   voiceVolume(): number;
-  /** 陪伴记录目录（点「看看笔记」要打开它） */
-  watchLogDir(): string;
+  /** 截图根（点「看记录目录」要打开它；下面 look / watch 两套图） */
+  shotsDir(): string;
   searchEnabled(): boolean;
   searchSource(): { kind: 'free' | 'deepseek'; apiKey: string };
   earResident(): boolean;
@@ -91,7 +90,6 @@ export async function runMenuAction(deps: MenuActionDeps, label: string): Promis
     lookOnce,
     bumpLook,
     refreshPetMenu,
-    lookHoldEnabled,
     updateUserConfig,
     mainConf,
     configuredCompanionMs,
@@ -107,7 +105,7 @@ export async function runMenuAction(deps: MenuActionDeps, label: string): Promis
     stopWatch,
     voiceSpeakOn,
     voiceVolume,
-    watchLogDir,
+    shotsDir,
     searchEnabled,
     searchSource,
     earResident,
@@ -130,7 +128,7 @@ export async function runMenuAction(deps: MenuActionDeps, label: string): Promis
     installBridgeToDsh,
     pushHint,
   } = deps;
-  const watchDir = deps.watchLogDir();
+  const shotRoot = deps.shotsDir();
   void deps.debug;
   const companion = deps.companion();
   const companionIntervalMs = deps.companionIntervalMs();
@@ -159,17 +157,6 @@ export async function runMenuAction(deps: MenuActionDeps, label: string): Promis
         bumpLook(); // 状态行的「看过 N 次」要算上手动这一眼
         refreshPetMenu(); // 立刻把新计数写进菜单（否则要等下一次别的事件才刷新）
         return; // 「看一眼」自己会冒气泡，不再额外说一句
-      case 'look-hold-toggle': {
-        // 【11-25 任务 5】等语音开关：写 look.holdForSpeech，菜单立刻跟着翻面
-        const next = !lookHoldEnabled();
-        updateUserConfig((raw) => {
-          const section = raw.look !== null && typeof raw.look === 'object' ? (raw.look as Record<string, unknown>) : {};
-          raw.look = { ...section, holdForSpeech: next };
-        });
-        refreshPetMenu();
-        result = { ok: true, message: next ? '一眼看：等他说句话再一起处理' : '一眼看：看完就自己说' };
-        break;
-      }
       case 'status': {
         // 哥哥 10-30：状态不只是陪伴开没开，要一口气报陪伴/歌词/看图/声音。
         // 四项里两项看运行态、两项看模型配置的 enabled + kind（off/local/remote）。
@@ -268,19 +255,20 @@ export async function runMenuAction(deps: MenuActionDeps, label: string): Promis
         break;
       }
       // 哥哥 11-09 晚：「让我看看笔记和识图的记录」——直接打开 logs\陪伴
+      // 【12-03 m17827】看记录目录改开截图根（shots），不再打开 notes/watch。
       case 'watch-open-log': {
         // 【11-25 体检】以前 mkdir 的是 logs\\陪伴（watchLogDir），打开的却是 shots\\watch（watchShots）——
         // 目录对不上，打不开还被 catch 吞掉报 ok。现在开的就是刚建的那个，失败如实报。
         try {
-          await mkdir(watchDir, { recursive: true });
-          spawn('cmd.exe', ['/c', 'start', '', watchDir], {
+          await mkdir(shotRoot, { recursive: true });
+          spawn('cmd.exe', ['/c', 'start', '', shotRoot], {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
           }).unref();
-          result = { ok: true, message: `记录在 ${watchDir}` };
+          result = { ok: true, message: `截图在 ${shotRoot}` };
         } catch (error) {
-          result = { ok: false, message: `打不开记录目录：${error instanceof Error ? error.message : String(error)}` };
+          result = { ok: false, message: `打不开截图目录：${error instanceof Error ? error.message : String(error)}` };
         }
         break;
       }

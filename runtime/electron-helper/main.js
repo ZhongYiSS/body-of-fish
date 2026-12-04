@@ -45,7 +45,7 @@ try {
   );
   process.exit(3);
 }
-const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage, globalShortcut } = electronApi;
+const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage, globalShortcut, dialog } = electronApi;
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
@@ -449,6 +449,50 @@ function petWindowSize(size) {
  */
 function deskGeometry() {
   return buildDeskGeometry(screen.getAllDisplays(), screen.getPrimaryDisplay().id, process.platform);
+}
+
+/**
+ * 首次运行向导：普通窗口（不透明、不置顶），只在宿主发现缺 Python / 模型时打开。
+ * URL 由宿主带令牌传来；这里只认本机回环地址，避免变成任意网页壳。
+ */
+function createSetupWindow() {
+  const raw = String(process.env.DSH_PET_SETUP_URL || '').trim();
+  if (!raw) {
+    console.log('[dsh-pet-desktop-helper] setup: 没收到向导地址，跳过');
+    return;
+  }
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    console.error('[dsh-pet-desktop-helper] setup: DSH_PET_SETUP_URL 不是合法地址');
+    return;
+  }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname)) {
+    console.error('[dsh-pet-desktop-helper] setup: 只允许本机 http 地址');
+    return;
+  }
+  console.error('[dsh-pet-desktop-helper] setup: 打开首次设置窗口', url.origin + url.pathname);
+  const win = new BrowserWindow({
+    width: 760,
+    height: 680,
+    minWidth: 620,
+    minHeight: 520,
+    title: '身体 · 首次设置',
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#0d1118',
+    webPreferences: {
+      preload: path.join(__dirname, 'setup-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  win.loadURL(raw).catch((error) => {
+    console.error('[dsh-pet-desktop-helper] setup load failed:', error);
+  });
+  win.once('ready-to-show', () => win.show());
 }
 
 function createPetWindows() {
@@ -926,9 +970,29 @@ app.whenReady().then(() => {
   void startTray();
 
   createPetWindows();
+  createSetupWindow();
 
   // 「听」：装全局热键 Alt+T（按一下开始录、再按一下停）。不 await、失败只写日志，不挡窗口
   ear = installEar({ globalShortcut });
+
+  // 首次向导：选 Python / 模型目录。只在 setup 窗口里能用，返回空串 = 用户取消。
+  ipcMain.handle('setup:pick', async (event, kind) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return '';
+    const options = kind === 'python'
+      ? {
+          title: '选择 Python 解释器',
+          properties: ['openFile'],
+          filters: process.platform === 'win32' ? [{ name: 'Python', extensions: ['exe'] }] : undefined,
+        }
+      : { title: '选择 faster-whisper 模型目录', properties: ['openDirectory'] };
+    const result = await dialog.showOpenDialog(win, options);
+    return result.canceled ? '' : (result.filePaths[0] || '');
+  });
+  ipcMain.on('setup:close', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.close();
+  });
 
   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
   ipcMain.on('pet:set-bounds', (event, bounds) => {

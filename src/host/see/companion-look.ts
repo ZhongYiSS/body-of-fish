@@ -6,7 +6,7 @@ import { companionLookPrompt, VISION_ONLY_ASK } from '../mind/prompts';
  * 和「一眼看」（see/look.ts）是两条路，理由不一样：
  * - 一眼看是哥哥自己点的，看完要**说出口**（走嗓子仲裁），并且先按住等他说话；
  * - 陪伴是定时自己看一眼，只**产出这一拍要说的一句话**，出声由 companion 自己调度。
- * 但两条路共用同一套判断：合并模式（截图直接给对话模型）、按住等语音、接入 DSH 就只看不说。
+ * 但两条路共用同一套判断：合并模式（截图直接给对话模型）、接入 DSH 就只看不说。
  *
  * 返回空串 = 这一拍不说话（任何一步没接上/失败都这样，绝不冒报错气泡）。
  */
@@ -17,13 +17,6 @@ export interface CompanionLookDeps<L> {
   merged(): Promise<boolean>;
   eyesReady(): { ready: boolean; reason?: string };
   eyesLook(shot: string, windowTitle: string): Promise<{ text: string }>;
-  /** 先按住这张图等他开口；按住返回 true。 */
-  hold(
-    shot: string,
-    description: string,
-    fallback: () => Promise<void>,
-    options: { attachImage?: boolean; described?: boolean },
-  ): Promise<boolean>;
   handoff(description: string, shot?: string): Promise<boolean>;
   speak(description: string, live: L, shot?: string): Promise<void>;
   /** 拼好人设 + 记忆 + 画面笔记 + 缘由 + 现场；找不到 main 的配置时给 null。 */
@@ -79,20 +72,6 @@ export async function companionLook<L extends { title: string; line: string }>(
     }
     const mergeShot = merged ? shot : undefined;
     deps.debug('[look] 看到：' + description.slice(0, 120));
-    // 定时一眼看也吃「等语音」这个开关：先按住这张图，他开口就并进那一轮，等到上限再补说。
-    if (
-      await deps.hold(
-        shot,
-        description,
-        async () => {
-          await deps.speak(description, live, mergeShot);
-        },
-        merged ? { attachImage: true, described: false } : {},
-      )
-    ) {
-      deps.debug('[look] 这一眼先按住，等他说话');
-      return '';
-    }
     // 接入 DSH 开着：本鱼只看不说，交给会话。
     if (await deps.handoff(description, mergeShot)) {
       deps.debug('[look] 已交给 DSH 会话');

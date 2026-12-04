@@ -17,16 +17,23 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface AudioInput { id: string; name: string; }
 export interface AsrModel { name: string; path: string; }
 export interface AsrModelList { root: string; models: AsrModel[]; }
 export interface AsrTestResult { text: string; ms: number; audioBase64: string; }
 
+/** 向导还没保存时，用这一组临时值试听；不传就用配置里的值。 */
+export interface AsrTestOverrides {
+  python?: string;
+  asr?: Record<string, unknown>;
+}
+
 export interface EarTools {
   listAudioInputs(): Promise<AudioInput[]>;
   listModels(root?: string): Promise<AsrModelList>;
-  testAsr(seconds: number): Promise<AsrTestResult>;
+  testAsr(seconds: number, overrides?: AsrTestOverrides): Promise<AsrTestResult>;
 }
 
 export interface EarToolsDeps {
@@ -42,14 +49,20 @@ export interface EarToolsDeps {
 
 const PYTHON_FALLBACKS = ['python'];
 
-const SCRIPT_FALLBACKS = ['听.py'];
+const BUNDLED_SCRIPT = fileURLToPath(new URL('../runtime/ear.py', import.meta.url));
+const SCRIPT_FALLBACKS = [BUNDLED_SCRIPT, '听.py'];
 
 function firstExisting(paths: string[]): string | undefined {
   return paths.find((p) => p !== '' && existsSync(p));
 }
 
-function resolvePython(deps: EarToolsDeps): string {
-  return deps.python || process.env.DSH_PET_PYTHON || firstExisting(PYTHON_FALLBACKS) || 'python';
+function resolvePython(deps: EarToolsDeps, override?: string): string {
+  if (typeof override === 'string' && override.trim() !== '') return override.trim();
+  if (deps.python) return deps.python;
+  // 设置页 / 首次向导存的路径优先于环境变量：用户刚选的解释器要立刻生效。
+  const configured = String(deps.readSettings().pythonPath ?? '').trim();
+  if (configured !== '') return configured;
+  return process.env.DSH_PET_PYTHON || firstExisting(PYTHON_FALLBACKS) || 'python';
 }
 
 function resolveScript(deps: EarToolsDeps): string {
@@ -60,8 +73,8 @@ function resolveScript(deps: EarToolsDeps): string {
   throw new Error('找不到 听.py：请在环境变量 DSH_PET_EAR_SCRIPT 里填它的绝对路径');
 }
 
-function run(deps: EarToolsDeps, args: string[], timeoutMs: number): Promise<string> {
-  const python = resolvePython(deps);
+function run(deps: EarToolsDeps, args: string[], timeoutMs: number, pythonOverride?: string): Promise<string> {
+  const python = resolvePython(deps, pythonOverride);
   const script = resolveScript(deps);
   return new Promise((resolvePromise, reject) => {
     const child = spawn(python, [script, ...args], {
@@ -140,18 +153,18 @@ export function createEarTools(deps: EarToolsDeps): EarTools {
       return { root: target, models };
     },
 
-    async testAsr(seconds: number): Promise<AsrTestResult> {
+    async testAsr(seconds: number, overrides?: AsrTestOverrides): Promise<AsrTestResult> {
       const secs = Math.max(1, Math.min(10, Math.floor(seconds)));
       const settings = deps.readSettings();
       const config = {
-        asr: deps.readAsrSection(),
+        asr: { ...deps.readAsrSection(), ...(overrides?.asr ?? {}) },
         ear: { inputDevice: String(settings.earInputDevice ?? '') },
       };
       const dir = mkdtempSync(join(tmpdir(), 'dsh-pet-asr-'));
       const configFile = join(dir, 'asr-test.json');
       writeFileSync(configFile, JSON.stringify(config), { encoding: 'utf8', mode: 0o600 });
       try {
-        const out = await run(deps, ['--test', String(secs), '--config-json', configFile], 180_000);
+        const out = await run(deps, ['--test', String(secs), '--config-json', configFile], 180_000, overrides?.python);
         const parsed = lastJson(out);
         if (!parsed || parsed.ok !== true) {
           throw new Error(String(parsed && parsed.error ? parsed.error : '听写工具没有返回结果'));

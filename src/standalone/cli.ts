@@ -19,9 +19,9 @@
  * 余额、碎碎念、对话、系统通知依赖 DSH 的凭证/模型/会话，在独立模式下明确不可用
  * （结构化失败 + 日志，不假装成功）。详见 README 的「独立运行（不打开 DSH）」一节。
  */
-import { existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { dirname, isAbsolute, join } from 'node:path';
 
 import { flattenPetList, readAllConfig } from '../host/config';
 import { dshHomeDir, packageRoot } from '../host/helper-process';
@@ -60,6 +60,62 @@ function notifyAlreadyRunning(logger: StandaloneLogger, pid: number): void {
   } catch {
     /* 弹不出来也不能影响退出 */
   }
+}
+
+/** 命令在不在 PATH 里；Windows 用 where，其他平台用 which。 */
+function commandExists(name: string): boolean {
+  try {
+    const probe = process.platform === 'win32' ? 'where' : 'which';
+    return spawnSync(probe, [name], { windowsHide: true, stdio: 'ignore', timeout: 3000 }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Python 能不能用：配置里的绝对路径 > 环境变量 > PATH。 */
+function hasPython(settings: Record<string, unknown>): boolean {
+  const configured = String(settings.pythonPath ?? '').trim();
+  if (configured !== '') {
+    if (isAbsolute(configured) || /[\\/]/u.test(configured)) return existsSync(configured);
+    return commandExists(configured);
+  }
+  const fromEnv = String(process.env.DSH_PET_PYTHON ?? '').trim();
+  if (fromEnv !== '') {
+    if (isAbsolute(fromEnv) || /[\\/]/u.test(fromEnv)) return existsSync(fromEnv);
+    return commandExists(fromEnv);
+  }
+  return commandExists('python') || (process.platform !== 'win32' && commandExists('python3'));
+}
+
+/** 本地模型目录里有没有可用的 faster-whisper 模型（选中的那个优先）。 */
+function hasLocalModel(root: string, selected: string): boolean {
+  if (selected !== '') {
+    const candidate = isAbsolute(selected) ? selected : root ? join(root, selected) : '';
+    if (candidate && existsSync(candidate)) return true;
+  }
+  if (!root) return false;
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(root, entry.name);
+      if (existsSync(join(dir, 'model.bin')) || existsSync(join(dir, 'config.json'))) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** 首次启动有没有缺东西：缺 Python 或缺听写模型就打开向导。 */
+function needsFirstRunSetup(settings: Record<string, unknown>, asr: Record<string, unknown>, dataDir: string): boolean {
+  if (!hasPython(settings)) return true;
+  if (asr.mode === 'remote') {
+    return !(String(asr.baseUrl ?? '').trim() !== '' && String(asr.model ?? '').trim() !== '');
+  }
+  const root = String(asr.localRoot ?? '').trim()
+    || String(process.env.DSH_PET_ASR_MODELS ?? '').trim()
+    || join(dataDir, 'models');
+  return !hasLocalModel(root, String(asr.localModel ?? '').trim());
 }
 
 /** 启动独立模式：先起服务拿到端口，再 `apply`（插件据此拼桌面 Helper 的 configUrl） */
@@ -135,6 +191,8 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     },
   });
   const security = createRequestSecurity();
+  // 首次向导地址：服务起来、端口确定后才算得出来；这里先留空壳，托盘环境变量在启动 helper 时再读。
+  let setupUrl = '';
   // 托盘「退出」要调的是后面才定义的 shutdown：同样用转发器解耦（apply 时它还没定义）
   let quitFromTray: () => void = () => {};
   const context = createStandaloneContext({
@@ -147,6 +205,9 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     petTray: {
       settingsUrl: () => petSettingsUrl,
       aiSettingsUrl: () => settingsUrl,
+      // 只在缺 Python / 模型时给地址：helper 每次重启都会重新问一遍，配好之后就不再弹。
+      setupUrl: () => (setupUrl !== '' && needsFirstRunSetup(petSettings.getSettings(), petSettings.readAsrSection(), dirname(paths.userFile)) ? setupUrl : ''),
+      pythonPath: () => String(petSettings.getSettings().pythonPath ?? ''),
       quit: () => quitFromTray(),
       token: () => security.token,
     },
@@ -200,6 +261,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
   };
   const settingsUrl = security.authenticatedUrl(`http://127.0.0.1:${server.port}`);
   const petSettingsUrl = settingsUrl.replace('/standalone-ai/', '/standalone-pet/');
+  setupUrl = settingsUrl.replace('/standalone-ai/', '/standalone-pet/setup');
   let releaseRuntime: () => void;
   try {
     releaseRuntime = writeStandaloneRuntime(home, {

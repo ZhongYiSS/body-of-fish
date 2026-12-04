@@ -24,7 +24,7 @@ function deps(over: Partial<ChatDeps> = {}): { deps: ChatDeps; log: Log } {
     memoryBlock: async () => '（记忆）',
     setEarPhase: (phase) => log.phases.push(phase),
     findPet: () => ({ conf: {}, entry: 'main' }),
-    takeHeld: () => null,
+    takeHeld: async () => null,
     sendImageEnabled: () => true,
     imagePart: async () => ({ ok: true, block: { kind: 'image' } }),
     hint: (line) => log.hints.push(line),
@@ -57,6 +57,20 @@ function deps(over: Partial<ChatDeps> = {}): { deps: ChatDeps; log: Log } {
   };
   return { deps: Object.assign(base, over), log };
 }
+
+test('按住的那一眼还没截好：先等它再问模型', async () => {
+  let release!: (held: ChatHeld | null) => void;
+  const gate = new Promise<ChatHeld | null>((resolve) => {
+    release = resolve;
+  });
+  const { deps: d, log } = deps({ takeHeld: () => gate });
+  const run = chatWithPet(d, 'main', '看看');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(log.asked.length, 0);
+  release({ shot: 'D:/shot.jpg', description: '', attachImage: true, fallback: async () => {} });
+  await run;
+  assert.equal(log.asked[0].shot, 'D:/shot.jpg');
+});
 
 test('正常一轮：挂在想 → 问模型 → 撤在想 → 出声、写两条记忆', async () => {
   const { deps: d, log } = deps();
@@ -121,11 +135,11 @@ test('搜一轮：叫她查 → 查完拿资料再问一次，第二次的 syste
 
 test('合并模式按住的图即使「真发图」关着也跟着走；模型不认图就只发文字', async () => {
   const held: ChatHeld = { shot: 'D:/shot.jpg', description: '', attachImage: true, fallback: async () => {} };
-  const { deps: d, log } = deps({ takeHeld: () => held, sendImageEnabled: () => false });
+  const { deps: d, log } = deps({ takeHeld: async () => held, sendImageEnabled: () => false });
   await chatWithPet(d, 'main', '看看这个');
   assert.equal(log.asked[0].shot, 'D:/shot.jpg');
   const denied = deps({
-    takeHeld: () => held,
+    takeHeld: async () => held,
     sendImageEnabled: () => false,
     imagePart: async () => ({ ok: false, message: '这个模型不支持看图，只发描述' }),
   });
@@ -154,7 +168,7 @@ test('生成失败时，按住的那一眼补做掉（不然图就白丢了）',
     },
   };
   const { deps: d, log } = deps({
-    takeHeld: () => held,
+    takeHeld: async () => held,
     ask: async () => ({ ok: false, reason: 'generate-error', message: '炸了' }),
   });
   const out = await chatWithPet(d, 'main', '你看看');
@@ -179,7 +193,7 @@ test('补做本身炸了也留痕，不把这一轮带崩', async () => {
     },
   };
   const { deps: d, log } = deps({
-    takeHeld: () => held,
+    takeHeld: async () => held,
     ask: async () => ({ ok: false, reason: 'generate-error' }),
   });
   const out = await chatWithPet(d, 'main', '在吗');

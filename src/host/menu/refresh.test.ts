@@ -29,7 +29,6 @@ function makeDeps(over: Partial<MenuRefreshDeps> = {}): { deps: MenuRefreshDeps;
     voicePick: () => 'model',
     speakEnabled: () => true,
     voiceVolume: () => volume,
-    lookHold: () => true,
     companionTicks: () => 0,
     watch: () => ({ running: false, pace: 'normal', speak: false, mode: 'auto' }),
     lookCount: () => 0,

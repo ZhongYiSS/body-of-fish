@@ -21,7 +21,6 @@ function makeDeps(overrides: Partial<MenuActionDeps> = {}): {
     },
     bumpLook: () => log.push('bump'),
     refreshPetMenu: () => log.push('refresh'),
-    lookHoldEnabled: () => true,
     updateUserConfig: (mutate) => {
       const raw: Record<string, unknown> = {};
       mutate(raw);
@@ -45,7 +44,7 @@ function makeDeps(overrides: Partial<MenuActionDeps> = {}): {
     stopWatch: () => log.push('watch-stop'),
     voiceSpeakOn: () => true,
     voiceVolume: () => 100,
-    watchLogDir: () => 'D:/tmp/watch',
+    shotsDir: () => 'D:/tmp/shots',
     searchEnabled: () => true,
     searchSource: () => ({ kind: 'free', apiKey: '' }),
     earResident: () => false,

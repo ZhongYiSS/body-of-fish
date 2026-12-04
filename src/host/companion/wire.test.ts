@@ -57,7 +57,6 @@ function harness(overrides: Partial<CompanionWiringDeps> = {}) {
       ready: () => ({ ready: true }),
       look: async () => ({ text: '看到编辑器' }),
     },
-    hold: async () => false,
     handoff: async () => false,
     speakAbout: async () => {},
     system: async () => '人设',

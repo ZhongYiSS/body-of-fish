@@ -24,8 +24,10 @@ export interface ChatRouteDeps {
   recentMessages(source: 'chat', rounds: number): Promise<unknown[]>;
   /** 走完一整轮聊天（提示词/桥接/记忆/出声都在 mind/chat.ts）。voice=true 表示这串是语音转写 */
   chat(petId: string, text: string, opts?: { voice?: boolean }): Promise<unknown>;
-  /** 手动「看一眼」（see/look.ts 那一套） */
-  lookNow(): Promise<unknown>;
+  /** 手动「看一眼」；useHeld=true 时优先用 keydown 存下的那张 */
+  lookNow(useHeld?: boolean): Promise<unknown>;
+  /** 按下 Alt+G 就截一张先存着（短按 /look-now、长按 /chat 共用这一张） */
+  captureLook(): Promise<unknown>;
   /** 陪伴一拍：没在陪伴就临时起一拍、跑完就停，不把她留在「开着」的状态 */
   companionTick(): Promise<{ ok: boolean; tick?: string; temporary?: boolean; reason?: string; message?: string }>;
 }
@@ -37,8 +39,9 @@ export const VOICE_PREFIX = '【语音·转写可能有错别字，按意思理�
 const methodNotAllowed: RouteResult = { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
 
 /**
- * 跟宠物互动一次的三条：/chat（读记忆窗口 + 说一句）、/look-now（手动看一眼）、
- * /companion-tick（陪伴一拍）。三条都是「写操作要令牌」，也都把异常折成 ok:false。
+ * 跟宠物互动一次的四条：/chat（读记忆窗口 + 说一句）、/look-capture（按下 Alt+G 先截图）、
+ * /look-now（手动看一眼）、/companion-tick（陪伴一拍）。四条都是「写操作要令牌」，
+ * 也都把异常折成 ok:false。
  */
 export async function handleChatRoutes(
   rest: string,
@@ -71,13 +74,30 @@ export async function handleChatRoutes(
     }
   }
 
+  // 按下 Alt+G 那一下先截一张存着：短按的 /look-now 用这张，长按的语音 /chat 也带走这张
+  if (rest === 'look-capture') {
+    if (method !== 'POST') return methodNotAllowed;
+    try {
+      const who = deps.requirePet(url.searchParams, () => deps.cfg());
+      if (!who.ok) return who.res;
+      const result = await deps.captureLook();
+      return { kind: 'json', status: 200, obj: result };
+    } catch (e) {
+      return {
+        kind: 'json',
+        status: 200,
+        obj: { ok: false, reason: 'look-capture-error', message: e instanceof Error ? e.message : String(e) },
+      };
+    }
+  }
+
   // 一眼看：名字不能叫 look——桥插件那条 /look 是「看一张本地图片」，同一条链上会先匹配到它
   if (rest === 'look-now') {
     if (method !== 'POST') return methodNotAllowed;
     try {
       const who = deps.requirePet(url.searchParams, () => deps.cfg());
       if (!who.ok) return who.res;
-      const result = await deps.lookNow();
+      const result = await deps.lookNow(url.searchParams.get('held') === '1');
       return { kind: 'json', status: 200, obj: result };
     } catch (e) {
       return {

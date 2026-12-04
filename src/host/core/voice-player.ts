@@ -124,7 +124,7 @@ export function daemonScript(dir: string): string {
     'try { Add-Type -TypeDefinition $devSource -Language CSharp | Out-Null; $devOk = $true } catch { }',
     "$lastDev = ''",
     `$cmd = ${cmdFile}`,
-    `$silent = ${q(join(dir, 'silent.wav'))}`,
+    `$wake = ${q(join(dir, 'wake.wav'))}`,
     `$state = ${stateFile}`,
     "$last = ''",
     '$playing = $false',
@@ -136,7 +136,7 @@ export function daemonScript(dir: string): string {
     '$pump = { [System.Windows.Forms.Application]::DoEvents() }',
     // 先握手：起得来才写 READY；宿主靠它判断「真就绪」，不再靠「400 毫秒后还活着」
     "[IO.File]::WriteAllText($state, 'READY')",
-    '$silentOk = Test-Path -LiteralPath $silent',
+    '$wakeOk = Test-Path -LiteralPath $wake',
     '$lastAt = [Environment]::TickCount',
     '$warmGapMs = 5000',
     'while ($true) {',
@@ -158,9 +158,9 @@ export function daemonScript(dir: string): string {
     "        if ($dev -ne '') { $lastDev = $dev }",
     '      }',
     '      if ($playing) { $mp.Stop() }',
-    // 空闲超过 5 秒就先放 150 毫秒静音把音频端点叫醒；30 秒门槛太高，停顿后的下一句会没声
-    '      if ($silentOk -and ([Environment]::TickCount - $lastAt) -gt $warmGapMs) {',
-    '        try { $mp.Open([uri]$silent); $mp.Volume = 0.02; $mp.Play(); & $pump; Start-Sleep -Milliseconds 150 } catch { }',
+    // 空闲超过 5 秒就先放 800 毫秒极低音量白噪：蓝牙 A2DP 不把纯静音当活动，必须有真实采样（12-03 实测）
+    '      if ($wakeOk -and ([Environment]::TickCount - $lastAt) -gt $warmGapMs) {',
+    '        try { $mp.Open([uri]$wake); $mp.Volume = 0.05; $mp.Play(); & $pump; Start-Sleep -Milliseconds 800 } catch { }',
     '      }',
     '      try {',
     '        $mp.Open([uri]$parts[1])',
@@ -208,9 +208,8 @@ export function daemonScript(dir: string): string {
 /**
  * 一段静音的 wav（16kHz 单声道 16bit）。
  *
- * 【11-20 汐儿】干什么：空闲久了音频端点会睡，哥哥报「只有别的软件在出声时才发音」——
- * daemon 在长时间没播之后先放 150 毫秒静音把端点踢醒，再放真声音。
- * 什么时候别用：正常连着说的时候每次都放会白占 150 毫秒，只在「距上次播放超过 30 秒」时放。
+ * 【11-20 汐儿】旧版预热文件；12-03 实测蓝牙 A2DP 不把纯静音当活动，运行时不放它，
+ * 改用下面的 wakeWav（极低音量白噪）。保留这个函数只给测试/旧文件格式用。
  */
 export function silentWav(ms = 150): Buffer {
   const samples = Math.max(1, Math.round((16_000 * ms) / 1000));
@@ -229,6 +228,42 @@ export function silentWav(ms = 150): Buffer {
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36, 'ascii');
   buf.writeUInt32LE(dataLen, 40);
+  return buf;
+}
+
+/**
+ * 一段极低音量的白噪（16kHz 单声道 16bit）。
+ *
+ * 【12-03 汐儿】干什么：B站暂停后蓝牙 A2DP 端点会对纯静音不当作活动，800ms 静音也叫不醒；
+ *   换成有真实采样的极低音量白噪，音量压到几乎听不见，只为了让端点看到一条真的音频流。
+ * 什么时候别用：正常连着说的时候不要放，会白占 800ms；只在空闲超过 5 秒的第一句前放。
+ */
+export function wakeWav(ms = 800): Buffer {
+  const samples = Math.max(1, Math.round((16_000 * ms) / 1000));
+  const dataLen = samples * 2;
+  const buf = Buffer.alloc(44 + dataLen);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataLen, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(16_000, 24);
+  buf.writeUInt32LE(32_000, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataLen, 40);
+  const amp = 0.02 * 0x7fff;
+  const fade = 160;
+  let seed = 0x9e3779b9;
+  for (let i = 0; i < samples; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const noise = (seed / 0xffffffff) * 2 - 1;
+    const env = Math.max(0, Math.min(1, i / fade, (samples - 1 - i) / fade));
+    buf.writeInt16LE(Math.max(-0x8000, Math.min(0x7fff, Math.round(noise * amp * env))), 44 + i * 2);
+  }
   return buf;
 }
 
@@ -257,7 +292,8 @@ export function createVoicePlayer(options: VoicePlayerOptions = {}): VoicePlayer
     /* 建不出来就当作不可用 */
   }
   try {
-    if (!existsSync(join(dir, 'silent.wav'))) writeFileSync(join(dir, 'silent.wav'), silentWav(150));
+    // 每次启动都重写，避免旧的 150ms 文件留着；文件不大，写一次不亏
+    writeFileSync(join(dir, 'wake.wav'), wakeWav(800));
   } catch {
     /* 写不出来就只是少了暖机，不影响出声 */
   }

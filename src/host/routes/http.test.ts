@@ -124,7 +124,7 @@ test('SSE：先推一份 state，明细事件从 {counter,data} 信封里解', a
           pets: {
             main: {
               say: { counter: 3, data: { text: '咕噜', duration: 1_200 } },
-              hint: { counter: 1, data: { items: ['在看'] } },
+              hint: { counter: 1, data: { items: ['在看'], offset: { x: -79, y: -7 }, size: 15 } },
             },
           },
         },
@@ -141,7 +141,7 @@ test('SSE：先推一份 state，明细事件从 {counter,data} 信封里解', a
   assert.match(String(res.headers['content-type']), /text\/event-stream/u);
   assert.match(res.written, /event: state\ndata: \{"pets"/u);
   assert.match(res.written, /event: say\ndata: \{"pet":"main","text":"咕噜"/u);
-  assert.match(res.written, /event: hint\ndata: \{"pet":"main","items":\["在看"\]\}/u);
+  assert.match(res.written, /event: hint\ndata: \{"pet":"main","items":\["在看"\],"offset":\{"x":-79,"y":-7\},"size":15\}/u);
   assert.deepEqual(notes, []);
   res.emit('close');
   req.emit('close');

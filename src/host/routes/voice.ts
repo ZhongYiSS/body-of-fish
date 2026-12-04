@@ -39,7 +39,7 @@ export interface WhisperResult {
 
 export interface VoiceRouteDeps {
   /** 立刻闭嘴（仲裁中心收口） */
-  interrupt(reason: 'manual' | 'stuck' | 'shutdown'): void;
+  interrupt(reason: 'manual' | 'user-input' | 'stuck' | 'shutdown'): void;
   cfg(): Record<string, Record<string, unknown>>;
   /** 找宠物实例；没找到 = 404（/say-loud 的口径，与 requirePet 的 200+ok:false 不同） */
   findPet(cfg: Record<string, Record<string, unknown>>, petId: string): unknown;
@@ -103,7 +103,7 @@ export async function handleVoiceRoutes(
   // /stop-loud：立刻闭嘴（哥哥 11-01 要「新输入打断语音」——听.py 开始录音、新的看一眼都会调它）
   if (rest === 'stop-loud') {
     if (method !== 'POST') return failJson(405, { error: 'method not allowed' });
-    deps.interrupt('manual');
+    deps.interrupt('user-input');
     return failJson(200, { ok: true });
   }
 
