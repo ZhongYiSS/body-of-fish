@@ -341,6 +341,24 @@ function earRoutes(
     );
     return;
   }
+  if (pathname === '/standalone-pet/asr-env') {
+    if (req.method !== 'GET') {
+      rejectRequest(res, 405, '仅支持 GET');
+      return;
+    }
+    const python = (url.searchParams.get('python') ?? '').trim();
+    const root = (url.searchParams.get('root') ?? '').trim();
+    const model = (url.searchParams.get('model') ?? '').trim();
+    const asr: Record<string, unknown> = { mode: 'local' };
+    if (root !== '') asr.localRoot = root;
+    if (model !== '') asr.localModel = model;
+    try {
+      sendJson(res, 200, tools.checkEnv({ ...(python !== '' ? { python } : {}), asr }));
+    } catch (error) {
+      rejectRequest(res, 500, error instanceof Error ? error.message : '环境检查失败');
+    }
+    return;
+  }
   if (pathname === '/standalone-pet/asr-test') {
     if (req.method !== 'POST') {
       rejectRequest(res, 405, '仅支持 POST');
@@ -473,6 +491,7 @@ function dispatch(
     if (
       pathname === '/standalone-pet/audio-inputs' ||
       pathname === '/standalone-pet/asr-models' ||
+      pathname === '/standalone-pet/asr-env' ||
       pathname === '/standalone-pet/asr-test'
     ) {
       earRoutes(options.earTools, req, res, pathname, new URL(req.url ?? '/', 'http://127.0.0.1'));

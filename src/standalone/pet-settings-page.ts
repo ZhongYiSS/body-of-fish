@@ -158,6 +158,8 @@ export const petSettingsPage = `<!doctype html>
 <p class="hint">列的是 Windows 的输入设备，存的是设备名（不是序号，换 USB 口不会错位）。选不到就回系统默认。</p>
 <label class="check"><input id="earResident" type="checkbox"> 耳朵常驻：whisper 模型只加载一次</label>
 <p class="hint">开着的时候每句听写从 <b>6 秒</b> 降到 <b>3 秒</b>（第一句仍要等模型加载），代价是常驻约 1.5G 内存；闲着 10 分钟会自己收掉。默认关。</p>
+<div class="test-row"><button id="asr-env-check" type="button">检查本地环境</button><span id="asr-env-state" class="test-result" role="status" aria-live="polite"></span></div>
+<pre id="asr-env-detail" class="test-result"></pre>
 <div class="test-row"><button id="ear-test" type="button">录 3 秒试试</button><span id="ear-test-state" class="test-result" role="status" aria-live="polite"></span></div>
 <audio id="ear-test-audio" controls hidden></audio>
 <pre id="ear-test-text" class="test-result"></pre>
@@ -318,6 +320,7 @@ export const petSettingsScript = `
   const PROFILES = '/standalone-pet/profiles';
   const AUDIO_INPUTS = '/standalone-pet/audio-inputs';
   const ASR_MODELS = '/standalone-pet/asr-models';
+  const ASR_ENV = '/standalone-pet/asr-env';
   const ASR_TEST = '/standalone-pet/asr-test';
   // 【汐儿 · 11-16】窗口列表的路由单独一个常量：之前这里手滑写了不存在的 ROUTE，
   // fetch 直接 ReferenceError，又被 loadWindows 里的空 catch 吞掉 → 下拉永远是空的。
@@ -926,6 +929,8 @@ export const petSettingsScript = `
   if (asrScanEl) asrScanEl.addEventListener('click', function () { void loadAsrModels(); });
   const micRefreshEl = get('ear-mic-refresh');
   if (micRefreshEl) micRefreshEl.addEventListener('click', function () { void loadAudioInputs(); });
+  const asrEnvEl = get('asr-env-check');
+  if (asrEnvEl) asrEnvEl.addEventListener('click', function () { void runAsrEnvCheck(); });
   const earTestEl = get('ear-test');
   if (earTestEl) earTestEl.addEventListener('click', function () { void runAsrTest(); });
   showPane('look');
@@ -1011,6 +1016,43 @@ export const petSettingsScript = `
       if (keep) select.value = keep;
     } catch { /* 列不到设备就保留系统默认，不影响保存 */ }
   }
+  async function runAsrEnvCheck() {
+    const button = get('asr-env-check');
+    const state = get('asr-env-state');
+    const detail = get('asr-env-detail');
+    if (!button || !state) return;
+    button.disabled = true;
+    state.className = 'test-result';
+    state.textContent = '正在检查 Python / faster-whisper / 模型…';
+    if (detail) detail.textContent = '';
+    const params = new URLSearchParams();
+    const python = get('pythonPath');
+    const root = get('asrLocalRoot');
+    const model = get('asrLocalModel');
+    if (python && python.value.trim()) params.set('python', python.value.trim());
+    if (root && root.value.trim()) params.set('root', root.value.trim());
+    if (model && model.value) params.set('model', model.value);
+    try {
+      const data = await request(ASR_ENV + '?' + params.toString(), 'GET');
+      const py = data.python || {};
+      const pkg = data.packages || {};
+      const mod = data.model || {};
+      const missing = Array.isArray(pkg.missing) ? pkg.missing : [];
+      const lines = [
+        'Python：' + (py.ok ? '✓ ' + (py.version || '') + (py.command ? '（' + py.command + '）' : '') : '✗ ' + (py.error || '不可用')),
+        'faster-whisper / numpy：' + (pkg.ok ? '✓ 已装' : '✗ ' + (missing.length ? '缺 ' + missing.join('、') : (pkg.error || 'import 失败'))),
+        '模型：' + (mod.ok ? '✓ ' + (mod.path || '') : '✗ ' + (mod.error || '目录不对')),
+      ];
+      if (!pkg.ok && data.pipCommand) lines.push('', '缺包就在命令提示符里跑：' + data.pipCommand);
+      if (detail) detail.textContent = lines.join('\\n');
+      state.className = 'test-result ' + (data.ready ? 'test-success' : 'test-error');
+      state.textContent = data.ready ? '✓ 本地环境通过' : '✗ 环境没通过，看下面哪一项';
+    } catch (error) {
+      state.className = 'test-result test-error';
+      state.textContent = '✗ 请求异常：' + (error && error.message ? error.message : String(error));
+    } finally { button.disabled = false; }
+  }
+
   async function runAsrTest() {
     const button = get('ear-test');
     const state = get('ear-test-state');

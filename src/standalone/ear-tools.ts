@@ -19,6 +19,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { probeAsrEnv, pythonCommandFromSettings, type AsrEnvReport } from './asr-env';
+
 export interface AudioInput { id: string; name: string; }
 export interface AsrModel { name: string; path: string; }
 export interface AsrModelList { root: string; models: AsrModel[]; }
@@ -30,9 +32,16 @@ export interface AsrTestOverrides {
   asr?: Record<string, unknown>;
 }
 
+export interface AsrEnvCheckOverrides {
+  python?: string;
+  asr?: Record<string, unknown>;
+}
+
 export interface EarTools {
   listAudioInputs(): Promise<AudioInput[]>;
   listModels(root?: string): Promise<AsrModelList>;
+  /** 真跑 Python / import / 查模型；保存前和设置页的“检查环境”都走这里 */
+  checkEnv(overrides?: AsrEnvCheckOverrides): AsrEnvReport;
   testAsr(seconds: number, overrides?: AsrTestOverrides): Promise<AsrTestResult>;
 }
 
@@ -151,6 +160,13 @@ export function createEarTools(deps: EarToolsDeps): EarTools {
       } catch { /* 目录不存在 = 空列表 */ }
       models.sort((a, b) => a.name.localeCompare(b.name));
       return { root: target, models };
+    },
+
+    checkEnv(overrides?: AsrEnvCheckOverrides): AsrEnvReport {
+      const settings = deps.readSettings();
+      const asr = { ...deps.readAsrSection(), ...(overrides?.asr ?? {}) };
+      const python = overrides?.python?.trim() || deps.python || pythonCommandFromSettings(settings);
+      return probeAsrEnv({ python, asr, dataDir: deps.dataDir });
     },
 
     async testAsr(seconds: number, overrides?: AsrTestOverrides): Promise<AsrTestResult> {

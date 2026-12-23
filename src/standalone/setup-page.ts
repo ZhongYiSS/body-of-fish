@@ -16,6 +16,20 @@ export const setupPage = `<!doctype html>
   </header>
 
   <section class="card">
+    <div class="env">
+      <div class="env-head">
+        <strong>环境检查</strong>
+        <button id="env-check" type="button" class="mini">重新检查</button>
+      </div>
+      <p id="env-python" class="env-line">Python：检查中…</p>
+      <p id="env-packages" class="env-line">faster-whisper / numpy：检查中…</p>
+      <p id="env-model" class="env-line">模型：检查中…</p>
+      <div id="env-help" class="env-help" hidden>
+        <p class="hint">缺依赖就在命令提示符里跑：<code id="env-pip"></code> <button id="copy-pip" type="button" class="mini">复制</button></p>
+        <p class="hint">模型下载：Hugging Face 的 <code>Systran/faster-whisper-*</code> 模型页；解压后目录里要有 <code>model.bin</code> 或 <code>config.json</code>。</p>
+      </div>
+    </div>
+
     <label for="pythonPath">Python 解释器</label>
     <div class="row">
       <input id="pythonPath" type="text" maxlength="1024" spellcheck="false" placeholder="例如 C:\\Python312\\python.exe；留空 = 用 PATH 里的 python">
@@ -78,6 +92,13 @@ button.quiet { background: transparent; color: var(--muted); }
 .status { min-height: 22px; margin: 12px 0 0; color: var(--muted); font-size: 14px; }
 .status.ok { color: var(--ok); }
 .status.bad { color: var(--bad); }
+.env { margin: 0 0 20px; padding: 12px 14px; border: 1px solid #33445a; border-radius: 11px; background: #101722; }
+.env-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.env-line { margin: 4px 0; color: var(--muted); font-size: 14px; }
+.env-line.ok { color: var(--ok); }
+.env-line.bad { color: var(--bad); }
+.env-help { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.env-help .hint { margin: 6px 0; }
 .transcript { min-height: 0; margin: 10px 0 0; padding: 0; color: #cfe0f3; white-space: pre-wrap; font: inherit; }
 @media (max-width: 560px) { main { margin-top: 18px; } .row { flex-wrap: wrap; } .row input { flex-basis: 100%; } }`;
 export const setupScript = `'use strict';
@@ -98,6 +119,7 @@ export const setupScript = `'use strict';
   const hear = $('hear');
   let revision = '';
   let savedModel = '';
+  let saveAnyway = false;
 
   function say(text, kind) {
     status.textContent = text;
@@ -134,6 +156,50 @@ export const setupScript = `'use strict';
     scanState.textContent = '找到 ' + items.length + ' 个模型。';
   }
 
+  function setEnvLine(id, label, ok, detail) {
+    const el = $(id);
+    el.textContent = label + '：' + (ok ? '✓ ' : '✗ ') + detail;
+    el.className = 'env-line ' + (ok ? 'ok' : 'bad');
+  }
+
+  function envSummary(report) {
+    const parts = [];
+    if (!report.python || !report.python.ok) parts.push('Python 不可用');
+    if (!report.packages || !report.packages.ok) {
+      const missing = report.packages && Array.isArray(report.packages.missing) ? report.packages.missing : [];
+      parts.push(missing.length ? '缺 ' + missing.join('、') : 'faster-whisper / numpy 没装好');
+    }
+    if (!report.model || !report.model.ok) parts.push('模型目录不对');
+    return parts.length ? parts.join('；') : '都通过了';
+  }
+
+  async function checkEnv() {
+    const params = new URLSearchParams();
+    if (python.value.trim()) params.set('python', python.value.trim());
+    if (root.value.trim()) params.set('root', root.value.trim());
+    if (model.value) params.set('model', model.value);
+    try {
+      const data = await api('/standalone-pet/asr-env?' + params.toString());
+      const py = data.python || {};
+      const pkg = data.packages || {};
+      const mod = data.model || {};
+      setEnvLine('env-python', 'Python', py.ok === true, py.ok === true ? (String(py.version || '') + '（' + String(py.command || '') + '）') : String(py.error || '没找到'));
+      const missing = Array.isArray(pkg.missing) ? pkg.missing : [];
+      setEnvLine('env-packages', 'faster-whisper / numpy', pkg.ok === true, pkg.ok === true ? '已装' : (missing.length ? '缺 ' + missing.join('、') : String(pkg.error || 'import 失败')));
+      setEnvLine('env-model', '模型', mod.ok === true, mod.ok === true ? String(mod.path || '') : String(mod.error || '目录不对'));
+      $('env-help').hidden = data.ready === true;
+      $('env-pip').textContent = String(data.pipCommand || 'python -m pip install faster-whisper numpy');
+      return data;
+    } catch (error) {
+      setEnvLine('env-python', 'Python', false, error.message);
+      setEnvLine('env-packages', 'faster-whisper / numpy', false, '没查成');
+      setEnvLine('env-model', '模型', false, '没查成');
+      $('env-help').hidden = false;
+      $('env-pip').textContent = 'python -m pip install faster-whisper numpy';
+      return null;
+    }
+  }
+
   async function scan() {
     scanState.textContent = '正在扫描…';
     try {
@@ -157,6 +223,7 @@ export const setupScript = `'use strict';
         model.append(option);
         model.value = savedModel;
       }
+      await checkEnv();
       if (!python.value) say('还没选 Python？点右边的「选择…」，或者在 PATH 里能直接跑 python 也行。');
       else if (!model.value) say('选好模型后，先「录 3 秒试试」。');
     } catch (error) {
@@ -172,10 +239,15 @@ export const setupScript = `'use strict';
     try {
       const picked = await window.petSetup.pick(kind);
       if (!picked) return;
-      if (kind === 'python') python.value = picked;
-      else {
+      if (kind === 'python') {
+        python.value = picked;
+        saveAnyway = false;
+        await checkEnv();
+      } else {
         root.value = picked;
+        saveAnyway = false;
         await scan();
+        await checkEnv();
       }
     } catch (error) {
       say(error.message || String(error), 'bad');
@@ -206,11 +278,29 @@ export const setupScript = `'use strict';
       say('试听成功。', 'ok');
     } catch (error) {
       say(error.message, 'bad');
+      await checkEnv();
     }
+  }
+
+  function resetSaveGuard() {
+    saveAnyway = false;
+    $('save').textContent = '保存并重开桌面';
   }
 
   async function save() {
     if (!model.value) { say('先选一个模型。', 'bad'); return; }
+    say('正在检查环境…');
+    const env = await checkEnv();
+    if (!env) {
+      say('环境检查没完成，没法确认依赖；修好再保存，或点「先跳过」。', 'bad');
+      return;
+    }
+    if (!env.ready && !saveAnyway) {
+      saveAnyway = true;
+      $('save').textContent = '仍然保存（环境未通过）';
+      say('环境检查没过：' + envSummary(env) + '。再点一次「仍然保存」才会写配置。', 'bad');
+      return;
+    }
     say('正在保存…');
     try {
       const body = {
@@ -239,9 +329,22 @@ export const setupScript = `'use strict';
 
   $('pick-python').addEventListener('click', () => pick('python'));
   $('pick-root').addEventListener('click', () => pick('root'));
-  $('scan').addEventListener('click', () => scan());
+  $('scan').addEventListener('click', async () => { await scan(); await checkEnv(); });
+  $('env-check').addEventListener('click', async () => { resetSaveGuard(); await checkEnv(); });
   $('test').addEventListener('click', () => test());
   $('save').addEventListener('click', () => save());
   $('skip').addEventListener('click', () => close());
+  for (const field of [python, root, model]) {
+    field.addEventListener('input', resetSaveGuard);
+    field.addEventListener('change', resetSaveGuard);
+  }
+  $('copy-pip').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('env-pip').textContent || '');
+      say('pip 命令已复制。', 'ok');
+    } catch (_) {
+      say('复制失败，手动选中命令复制。', 'bad');
+    }
+  });
   load();
 })();`;

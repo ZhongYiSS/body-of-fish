@@ -54,19 +54,32 @@ function claimRoute(ctx, handler, onCleanup) {
   // 每次 apply 一枚新令牌：连「同一个模块被 apply 两次」也能分清新旧
   const token = Symbol('body-of-fish-bridge.route-owner')
   let slot = globalThis[ROUTE_SLOT]
+  // 【汐儿 · 12-23】DSH 0.3 起 WebServer 路由默认 required；旧版槽位只会换 handler、不带 auth，
+  // 单点刷新摘不掉那条 required 路由。遇到旧槽位先注销再按 anonymous 重挂；新槽位带标记，之后照旧复用。
+  if (slot !== undefined && slot.anonymous !== true) {
+    try {
+      slot.unregister()
+    } catch {
+      // 已经摘掉就算了，下面重新注册
+    }
+    globalThis[ROUTE_SLOT] = undefined
+    slot = undefined
+  }
   if (slot === undefined) {
     const state = { handler, owner: token }
     let unregister = () => {}
     unregister = ctx.webServer.register({
       kind: 'prefix',
       path: API_PREFIX,
+      // 桌宠桥只服务本机；匿名路由仍由宿主的 Host/Origin 信任检查挡跨站与 DNS rebinding
+      auth: 'anonymous',
       handler: (req, res) => {
         const live = globalThis[ROUTE_SLOT]
         if (live === undefined) return json(res, 503, { ok: false, error: '桥正在重启，等一秒再试' })
         return live.state.handler(req, res)
       },
     })
-    slot = { state, unregister }
+    slot = { state, unregister, anonymous: true }
     globalThis[ROUTE_SLOT] = slot
   } else {
     slot.state.handler = handler

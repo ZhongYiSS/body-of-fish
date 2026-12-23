@@ -19,9 +19,9 @@
  * 余额、碎碎念、对话、系统通知依赖 DSH 的凭证/模型/会话，在独立模式下明确不可用
  * （结构化失败 + 日志，不假装成功）。详见 README 的「独立运行（不打开 DSH）」一节。
  */
-import { existsSync, readdirSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { dirname, isAbsolute, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
 
 import { flattenPetList, readAllConfig } from '../host/config';
 import { dshHomeDir, packageRoot } from '../host/helper-process';
@@ -31,6 +31,7 @@ import { createStandaloneAi } from './ai-provider';
 import { createPetSettingsService } from './pet-settings';
 import { createProfileService } from './ai-profiles';
 import { createEarTools } from './ear-tools';
+import { needsFirstRunSetup } from './asr-env';
 import { createRequestSecurity } from './request-security';
 import { acquireInstanceLock, writeStandaloneRuntime } from './runtime-state';
 import {
@@ -60,62 +61,6 @@ function notifyAlreadyRunning(logger: StandaloneLogger, pid: number): void {
   } catch {
     /* 弹不出来也不能影响退出 */
   }
-}
-
-/** 命令在不在 PATH 里；Windows 用 where，其他平台用 which。 */
-function commandExists(name: string): boolean {
-  try {
-    const probe = process.platform === 'win32' ? 'where' : 'which';
-    return spawnSync(probe, [name], { windowsHide: true, stdio: 'ignore', timeout: 3000 }).status === 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Python 能不能用：配置里的绝对路径 > 环境变量 > PATH。 */
-function hasPython(settings: Record<string, unknown>): boolean {
-  const configured = String(settings.pythonPath ?? '').trim();
-  if (configured !== '') {
-    if (isAbsolute(configured) || /[\\/]/u.test(configured)) return existsSync(configured);
-    return commandExists(configured);
-  }
-  const fromEnv = String(process.env.DSH_PET_PYTHON ?? '').trim();
-  if (fromEnv !== '') {
-    if (isAbsolute(fromEnv) || /[\\/]/u.test(fromEnv)) return existsSync(fromEnv);
-    return commandExists(fromEnv);
-  }
-  return commandExists('python') || (process.platform !== 'win32' && commandExists('python3'));
-}
-
-/** 本地模型目录里有没有可用的 faster-whisper 模型（选中的那个优先）。 */
-function hasLocalModel(root: string, selected: string): boolean {
-  if (selected !== '') {
-    const candidate = isAbsolute(selected) ? selected : root ? join(root, selected) : '';
-    if (candidate && existsSync(candidate)) return true;
-  }
-  if (!root) return false;
-  try {
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const dir = join(root, entry.name);
-      if (existsSync(join(dir, 'model.bin')) || existsSync(join(dir, 'config.json'))) return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-/** 首次启动有没有缺东西：缺 Python 或缺听写模型就打开向导。 */
-function needsFirstRunSetup(settings: Record<string, unknown>, asr: Record<string, unknown>, dataDir: string): boolean {
-  if (!hasPython(settings)) return true;
-  if (asr.mode === 'remote') {
-    return !(String(asr.baseUrl ?? '').trim() !== '' && String(asr.model ?? '').trim() !== '');
-  }
-  const root = String(asr.localRoot ?? '').trim()
-    || String(process.env.DSH_PET_ASR_MODELS ?? '').trim()
-    || join(dataDir, 'models');
-  return !hasLocalModel(root, String(asr.localModel ?? '').trim());
 }
 
 /** 启动独立模式：先起服务拿到端口，再 `apply`（插件据此拼桌面 Helper 的 configUrl） */

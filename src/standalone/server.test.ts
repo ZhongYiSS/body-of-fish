@@ -314,12 +314,22 @@ test('首次向导：壳和资源不要令牌也能打开，配置读写仍要�
 });
 
 test('听写工具路由：麦克风、模型扫描、试听都要令牌，并如实转发参数', async () => {
-  const calls: Array<{ root?: string; seconds?: number }> = [];
+  const calls: Array<{ root?: string; seconds?: number; env?: unknown }> = [];
   const tools: EarTools = {
     async listAudioInputs() { return [{ id: '麦克风 (K3)', name: '麦克风 (K3)' }]; },
     async listModels(root?: string) {
       calls.push({ root });
       return { root: root || 'D:/default', models: [{ name: 'whisper-small', path: 'D:/default/whisper-small' }] };
+    },
+    checkEnv(overrides) {
+      calls.push({ env: overrides });
+      return {
+        ready: false,
+        python: { ok: true, command: 'python', version: '3.12.0' },
+        packages: { ok: false, missing: ['faster_whisper'], error: 'No module named faster_whisper' },
+        model: { ok: false, path: '', error: '还没选模型目录' },
+        pipCommand: 'python -m pip install faster-whisper numpy',
+      };
     },
     async testAsr(seconds: number) {
       calls.push({ seconds });
@@ -338,6 +348,16 @@ test('听写工具路由：麦克风、模型扫描、试听都要令牌，并�
     assert.equal(models.status, 200);
     assert.deepEqual(await models.json(), { root: 'D:/models', models: [{ name: 'whisper-small', path: 'D:/default/whisper-small' }] });
 
+    const env = await fetch(base + '/standalone-pet/asr-env?python=' + encodeURIComponent('C:/Python312/python.exe') + '&root=' + encodeURIComponent('D:/models') + '&model=whisper-small', { headers });
+    assert.equal(env.status, 200);
+    assert.deepEqual(await env.json(), {
+        ready: false,
+        python: { ok: true, command: 'python', version: '3.12.0' },
+        packages: { ok: false, missing: ['faster_whisper'], error: 'No module named faster_whisper' },
+        model: { ok: false, path: '', error: '还没选模型目录' },
+        pipCommand: 'python -m pip install faster-whisper numpy',
+      });
+
     const testRes = await fetch(base + '/standalone-pet/asr-test', {
       method: 'POST',
       headers: { ...headers, 'content-type': 'application/json' },
@@ -345,7 +365,11 @@ test('听写工具路由：麦克风、模型扫描、试听都要令牌，并�
     });
     assert.equal(testRes.status, 200);
     assert.deepEqual(await testRes.json(), { ok: true, text: '听清了', ms: 12, audioBase64: 'AAA' });
-    assert.deepEqual(calls, [{ root: 'D:/models' }, { seconds: 2 }]);
+    assert.deepEqual(calls, [
+      { root: 'D:/models' },
+      { env: { python: 'C:/Python312/python.exe', asr: { mode: 'local', localRoot: 'D:/models', localModel: 'whisper-small' } } },
+      { seconds: 2 },
+    ]);
   } finally {
     await server.close();
   }

@@ -22,9 +22,9 @@
 
 - **透明置顶小窗**：无边框、圆角、可拖拽；甩出去会飞、撞到屏幕边缘会弹，松手会掉下去弹两下。
 - **会动**：待机呼吸、随机小动作、左右转向；点一下有 Q 弹反应。
-- **多开**：同屏可以住好几只，各管各的。
+- **单实例**：0.5.0 起只保留一个桌面壳；重复启动会提示已经在运行，不会再叠一只。
 - **避免误触**（托盘的「身体点不到」）：开着的时候点她身上等于点后面的窗口，想点回来去托盘菜单关掉。
-- **托盘图标右键**：每只的开关、「避免误触（身体点不到）」、「设置…」、「退出桌宠」。
+- **托盘图标右键**：她的开关、「避免误触（身体点不到）」、「设置…」、「退出桌宠」。
 
 ### 跟她聊天
 
@@ -55,7 +55,7 @@
 
 ### 让她出声（嗓子）
 
-- 三档引擎：**Windows 系统语音**（离线、免费、默认）、**Edge 在线**（免费、要联网）、**本地 GPT-SoVITS**（吃你自己的音色）。
+- 四块引擎：**模型直连**（云端语音接口）、**本地 TTS**（GPT-SoVITS 等）、**Windows 系统语音**（离线、免费）、**Edge 在线**（免费、要联网）。出声默认关，在设置页「模型 → 声音」里打开。
 - 发声协议：标准 `/audio/speech` 或 GPT-SoVITS `/tts`；长句自动切段，念的时候可以随时打断。
 
 ### 让她看屏幕（眼睛）
@@ -73,7 +73,7 @@
 
 ### 设置页与快捷键
 
-- 右键「设置」一页改完，共八组：这只宠物（名字/大小/位置/穿透）、人格、气泡字体、手感（重力/弹性/摩擦/投掷）、对话模型、看图、声音、全局快捷键。
+- 右键「设置」一页四组：外观（名字/大小/位置/穿透/气泡字体/手感）、模型（对话/看图/声音/听写/联网查）、陪伴、其他（含全局快捷键）；一页改完。
 - **全局快捷键**：`Alt+T` 按住说话、`Alt+G` 看一眼屏幕、`Alt+S` 说一句；都能改，留空就用默认。
 
 详细用法（含「为什么不能直接双击 exe」和快捷方式怎么补）看仓库里的 [`packaging/docs/功能介绍.md`](packaging/docs/功能介绍.md)；想改代码看 [`packaging/docs/注意事项.md`](packaging/docs/注意事项.md)。
@@ -94,13 +94,13 @@
 
 ### 从源码跑
 
-需要 Node.js ≥ 20 与 Windows。
+需要 Node.js ≥ 22.12 与 Windows。
 
 ```bash
 git clone https://github.com/ZhongYiSS/body-of-fish.git
 cd body-of-fish
 npm install                         # 装依赖（含 typescript / electron-builder）
-node scripts/prepare.js             # 产出 lib/index.js、lib/client.js、lib/standalone.js
+node scripts/prepare.js             # 产出 lib/index.js、lib/standalone.js
 node scripts/start-desktop.mjs      # 开发模式：起一个桌宠窗口
 ```
 
@@ -119,12 +119,10 @@ node build-nsis.cjs                 # 产物在 release/ 下
 ```
 src/
   host/         宿主侧：窗口、菜单、广播、语音、识图、桥、设置
-  client/       渲染侧：宠物画布、气泡、拖拽/物理、小动作
   standalone/   独立模式：配置、设置页、运行时状态、CLI
-  shared/       两侧共用的状态与协议
 packaging/
   bridge-plugin/  给 DSH 的桥插件（装到 ~/.dsh/plugins/body-of-fish-bridge）
-  docs/           随包的两份说明书
+  docs/           随包的三份说明书
 scripts/        构建、准备、检查、开发启动
 build-nsis.cjs  NSIS 安装包构建入口
 ```

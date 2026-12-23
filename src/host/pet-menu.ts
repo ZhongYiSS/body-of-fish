@@ -273,7 +273,7 @@ export function petMenuLabels(state: PetMenuState): string[] {
   labels.push(
     `${hearBranch}耳朵常驻 ${state.earResident === true ? '✓ 开（点一下关）' : '关（点一下开）'}`,
   );
-  labels.push(`${hearBranch}听写模型 · medium`);
+  labels.push(`${hearBranch}听写模型（去设置换）`);
   labels.push(`${hearBranch}歌词 ${state.lyricRunning ? '✓ 开（点一下关）' : '关（点一下开）'}`);
 
   // 【11-20 哥哥 m34789】「说」层：出不出声 / 怎么出声 / 音量 / 试一句。
@@ -345,7 +345,7 @@ export type PetMenuAction =
   /** 状态层：搜索来源（免费 / DeepSeek，11-22 m35769） */
   | { readonly kind: 'search-source' }
   | { readonly kind: 'ear-resident-toggle' }
-  /** 【0.6 第 4 步】「听：听写模型 · medium」：本机只有 medium 一档，点了给一句说明 */
+  /** 「听：听写模型」：本地/联网和具体模型都在设置页换，这里只做入口说明 */
   | { readonly kind: 'asr-model' }
   | { readonly kind: 'cycle-vision' }
   | { readonly kind: 'cycle-voice' }

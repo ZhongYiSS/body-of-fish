@@ -1,6 +1,6 @@
 {
   "name": "body-of-fish",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "本鱼陪伴（Body of Fish）：吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。",
   "icon": "assets/logo.png",
   "keywords": [
@@ -191,7 +191,7 @@
       "createDesktopShortcut": false,
       "createStartMenuShortcut": false,
       "shortcutName": "本鱼陪伴",
-      "artifactName": "本鱼陪伴-Setup-${version}.exe",
+      "artifactName": "BodyOfFish-Setup-${version}.exe",
       "deleteAppDataOnUninstall": false,
       "include": "packaging/installer.nsh"
     },
